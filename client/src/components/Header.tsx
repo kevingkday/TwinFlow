@@ -18,6 +18,7 @@ import {
   SlidersHorizontal,
   Mail,
   Plus,
+  Camera,
 } from 'lucide-react';
 import type { SwipeStats, UserProfile } from '../types/lead';
 import { ExecutiveAvatar } from './ExecutiveAvatar';
@@ -29,6 +30,7 @@ interface HeaderProps {
   onOpenHelp: () => void;
   onScoutNews: () => void;
   onOpenAddArticle?: () => void;
+  onOpenScanPhoto?: () => void;
   onOpenInspector?: () => void;
   onOpenUpgrade?: () => void;
   onOpenGhlSettings?: () => void;
@@ -54,6 +56,7 @@ export const Header: React.FC<HeaderProps> = ({
   onOpenHelp,
   onScoutNews,
   onOpenAddArticle,
+  onOpenScanPhoto,
   onOpenInspector,
   onOpenUpgrade,
   onOpenGhlSettings,
@@ -253,6 +256,20 @@ export const Header: React.FC<HeaderProps> = ({
             >
               <Plus className="w-3.5 h-3.5 text-blue-600 shrink-0" />
               <span className="hidden md:inline">Add Article</span>
+            </button>
+          )}
+
+          {/* Scan Photo / Business Card Action */}
+          {user && onOpenScanPhoto && (
+            <button
+              type="button"
+              onClick={onOpenScanPhoto}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 hover:text-slate-900 text-xs font-medium shadow-xs transition-all cursor-pointer shrink-0"
+              title="Take a picture to extract company info and contact with email"
+              aria-label="Scan Photo"
+            >
+              <Camera className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+              <span className="hidden md:inline">Scan Photo</span>
             </button>
           )}
 

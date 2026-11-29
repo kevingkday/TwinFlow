@@ -1276,3 +1276,305 @@ ${questionsText || 'None recorded.'}`;
   }
 });
 
+const FREE_EMAIL_DOMAINS = new Set([
+  'gmail.com',
+  'yahoo.com',
+  'hotmail.com',
+  'outlook.com',
+  'icloud.com',
+  'aol.com',
+  'proton.me',
+  'protonmail.com',
+  'live.com',
+  'me.com',
+]);
+
+function inferDomainFromEmailOrWebsite(email?: string | null, website?: string | null): string {
+  if (website && website.trim()) {
+    try {
+      const normalized = website.trim().startsWith('http') ? website.trim() : `https://${website.trim()}`;
+      const host = new URL(normalized).hostname.replace(/^www\./i, '').toLowerCase();
+      if (host && host.includes('.')) return host;
+    } catch {
+      // ignore invalid website URL
+    }
+  }
+  if (email && email.includes('@')) {
+    const domain = email.split('@')[1]?.trim().toLowerCase() || '';
+    if (domain && domain.includes('.') && !FREE_EMAIL_DOMAINS.has(domain)) {
+      return domain;
+    }
+  }
+  return '';
+}
+
+/**
+ * POST /api/contacts/scan-photo
+ * Uses OpenAI gpt-4o-mini Vision to extract company info, contact name, title,
+ * email, phone, and website from a captured photo (e.g. business card, signage, badge).
+ */
+contactsRouter.post('/scan-photo', async (c) => {
+  try {
+    const user = await getSessionUser(c);
+    if (!user) return authenticationRequired(c);
+
+    const apiKey = c.env?.OPENAI_API_KEY?.trim();
+    if (!apiKey) {
+      return c.json(
+        { success: false, error: 'Cloud vision is not configured (missing OPENAI_API_KEY).' },
+        503
+      );
+    }
+
+    const body = (await c.req.json().catch(() => ({}))) as {
+      imageDataUrl?: string;
+      notes?: string;
+    };
+
+    const imageDataUrl = typeof body.imageDataUrl === 'string' ? body.imageDataUrl.trim() : '';
+    if (!/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(imageDataUrl)) {
+      return c.json(
+        { success: false, error: 'A valid base64 image data URL (jpeg, png, or webp) is required.' },
+        400
+      );
+    }
+    if (imageDataUrl.length > 6_000_000) {
+      return c.json(
+        { success: false, error: 'Image is too large. Please retake or upload a smaller photo.' },
+        413
+      );
+    }
+
+    const userNotes = typeof body.notes === 'string' ? body.notes.trim().slice(0, 1000) : '';
+
+    const systemPrompt = `You are a B2B lead-capture OCR and entity extraction assistant.
+Extract company information and contact details from the provided photo (such as a business card, storefront/booth sign, conference badge, brochure, or email signature) and any optional user notes.
+Return ONLY a JSON object with these exact keys:
+{
+  "companyName": "string (company or organization name, or empty string if unknown)",
+  "companyDomain": "string (bare domain like acme.com, or empty string if unknown)",
+  "contactName": "string (full name of the person, or empty string if unknown)",
+  "contactTitle": "string (job title / role, or empty string if unknown)",
+  "email": "string (email address, or empty string if none visible)",
+  "phone": "string (phone number, or empty string if none visible)",
+  "website": "string (company website URL or domain, or empty string if none visible)",
+  "notes": "string (concise summary of any other useful details, address, or context)"
+}
+Never invent or guess an email address or person name that is not present in the image or notes.`;
+
+    const userContent: Array<Record<string, unknown>> = [
+      {
+        type: 'text',
+        text: userNotes
+          ? `Extract the company info and contact with email from this image. Additional user notes: ${userNotes}`
+          : 'Extract the company info and contact with email from this image.',
+      },
+      {
+        type: 'image_url',
+        image_url: {
+          url: imageDataUrl,
+          detail: 'high',
+        },
+      },
+    ];
+
+    const res = await fetch('https://api.openai.com/v1/chat/completions', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: 'gpt-4o-mini',
+        temperature: 0.1,
+        max_tokens: 500,
+        response_format: { type: 'json_object' },
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userContent },
+        ],
+      }),
+    });
+
+    if (!res.ok) {
+      const errText = await res.text().catch(() => '');
+      console.error('OpenAI vision scan error:', res.status, errText);
+      return c.json(
+        { success: false, error: `Cloud vision request failed (HTTP ${res.status}).` },
+        502
+      );
+    }
+
+    const data = (await res.json()) as {
+      choices?: Array<{ message?: { content?: string } }>;
+    };
+    const rawContent = data.choices?.[0]?.message?.content || '{}';
+    let parsed: Record<string, unknown> = {};
+    try {
+      parsed = JSON.parse(rawContent) as Record<string, unknown>;
+    } catch {
+      parsed = {};
+    }
+
+    const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+    const email = str(parsed.email);
+    const website = str(parsed.website);
+    const companyDomain =
+      str(parsed.companyDomain) || inferDomainFromEmailOrWebsite(email, website);
+
+    return c.json({
+      success: true,
+      mode: 'cloud',
+      extracted: {
+        companyName: str(parsed.companyName),
+        companyDomain,
+        contactName: str(parsed.contactName),
+        contactTitle: str(parsed.contactTitle),
+        email,
+        phone: str(parsed.phone),
+        website,
+        notes: str(parsed.notes) || userNotes,
+      },
+    });
+  } catch (err: any) {
+    console.error('Error in POST /api/contacts/scan-photo:', err);
+    return c.json({ success: false, error: err.message || 'Failed to scan photo.' }, 500);
+  }
+});
+
+/**
+ * POST /api/contacts/from-scan
+ * Saves a reviewed photo-capture lead (company + contact + email + outreach draft) into D1.
+ */
+contactsRouter.post('/from-scan', async (c) => {
+  if (!c.env?.DB) {
+    return c.json({ success: false, error: 'Cloudflare D1 binding (DB) is missing.' }, 500);
+  }
+
+  try {
+    const db = getDb(c.env.DB);
+    const user = await getSessionUser(c);
+    if (!user) return authenticationRequired(c);
+
+    const body = (await c.req.json().catch(() => ({}))) as {
+      companyName?: string;
+      companyDomain?: string;
+      contactName?: string;
+      contactTitle?: string;
+      email?: string;
+      phone?: string;
+      website?: string;
+      notes?: string;
+      campaignId?: string;
+      addToContacts?: boolean;
+    };
+
+    const companyName = (body.companyName || '').trim();
+    const contactName = (body.contactName || '').trim();
+    const email = (body.email || '').trim();
+
+    if (!companyName && !contactName && !email) {
+      return c.json(
+        { success: false, error: 'Please provide at least a company name, contact name, or email.' },
+        400
+      );
+    }
+
+    const resolvedCompany = companyName || inferDomainFromEmailOrWebsite(email, body.website) || 'Captured Lead';
+    const resolvedContact = contactName || 'Primary Contact';
+    const resolvedTitle = (body.contactTitle || '').trim() || 'Contact';
+    const website = (body.website || '').trim();
+    const phone = (body.phone || '').trim();
+    const notes = (body.notes || '').trim();
+    const companyDomain =
+      (body.companyDomain || '').trim() || inferDomainFromEmailOrWebsite(email, website);
+
+    let campaignId: string | null = (body.campaignId || '').trim() || null;
+    if (campaignId) {
+      const ownedCampaign = await db.query.campaigns.findFirst({
+        where: and(eq(schema.campaigns.id, campaignId), eq(schema.campaigns.userId, user.id)),
+      });
+      if (!ownedCampaign) campaignId = null;
+    }
+
+    const now = new Date().toISOString();
+    const signalId = `sig_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    const contactId = `cnt_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+    const draftId = `drf_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`;
+
+    const sourceUrl = website
+      ? website.startsWith('http')
+        ? website
+        : `https://${website}`
+      : companyDomain
+      ? `https://${companyDomain}`
+      : 'twinflow://photo-capture';
+
+    const bullets: string[] = [];
+    if (email) bullets.push(`Email: ${email}`);
+    if (phone) bullets.push(`Phone: ${phone}`);
+    if (notes) bullets.push(notes);
+    if (bullets.length === 0) bullets.push(`Captured via in-app photo scan for ${resolvedCompany}.`);
+
+    const status = body.addToContacts === false ? 'queued' : 'approved';
+
+    await db.insert(schema.signals).values({
+      id: signalId,
+      userId: user.id,
+      campaignId,
+      title: `${resolvedCompany} — Photo Capture`,
+      sourceUrl,
+      publishedAt: now,
+      summaryBullets: JSON.stringify(bullets),
+      articleSummary: notes || `Lead captured via photo scan for ${resolvedCompany}.`,
+      companyName: resolvedCompany,
+      signalType: 'field_capture',
+      industryTags: JSON.stringify(['Photo Capture']),
+      fitScore: 85,
+      whyMatched: 'Captured directly via TwinFlow photo scan.',
+      status,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    await db.insert(schema.contacts).values({
+      id: contactId,
+      signalId,
+      name: resolvedContact,
+      title: resolvedTitle,
+      email: email || null,
+      company: resolvedCompany,
+      companyDomain: companyDomain || null,
+      source: 'article',
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    const firstName = resolvedContact.split(/\s+/)[0] || 'there';
+    const subject = `Great connecting — ${resolvedCompany}`;
+    const draftBody = `Hi ${firstName},\n\nGreat connecting with you${notes ? ` (${notes})` : ''}. Wanted to follow up while it's top of mind and share how we can help ${resolvedCompany}.\n\nOpen to a quick 15-minute chat this week?\n\nBest,\n${user.name || 'TwinFlow'}`;
+
+    await db.insert(schema.outreachDrafts).values({
+      id: draftId,
+      signalId,
+      contactId,
+      subject,
+      body: draftBody,
+      status: 'draft',
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    return c.json({
+      success: true,
+      signalId,
+      contactId,
+      status,
+      message: `${resolvedContact} (${resolvedCompany}) saved to ${status === 'approved' ? 'Contacts' : 'Deck'}.`,
+    });
+  } catch (err: any) {
+    console.error('Error in POST /api/contacts/from-scan:', err);
+    return c.json({ success: false, error: err.message || 'Failed to save scanned contact.' }, 500);
+  }
+});
+

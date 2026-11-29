@@ -35,6 +35,7 @@ import { EmailsPage } from './components/EmailsPage';
 import { MakeNewsModal } from './components/MakeNewsModal';
 import { PipelineInspectorModal } from './components/PipelineInspectorModal';
 import { AddArticleModal } from './components/AddArticleModal';
+import { ScanPhotoModal } from './components/ScanPhotoModal';
 import { playSound } from './utils/audio';
 import { authFetch } from './utils/api';
 import { Radio, Check, AlertCircle } from 'lucide-react';
@@ -165,6 +166,7 @@ export const App: React.FC = () => {
   }, [scoutToast, isScouting]);
   const [makeNewsModalOpen, setMakeNewsModalOpen] = useState(false);
   const [addArticleOpen, setAddArticleOpen] = useState(false);
+  const [scanPhotoOpen, setScanPhotoOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [pipelineTrace, setPipelineTrace] = useState<PipelineTrace | null>(null);
   const [isLoadingTrace, setIsLoadingTrace] = useState(false);
@@ -1215,6 +1217,7 @@ export const App: React.FC = () => {
         isGhlConnected={userProfile?.isGhlConnected}
         onScoutNews={handleScoutNews}
         onOpenAddArticle={() => setAddArticleOpen(true)}
+        onOpenScanPhoto={() => setScanPhotoOpen(true)}
         onOpenInspector={handleOpenInspector}
         isScouting={isScouting}
         serverOnline={serverOnline}
@@ -1544,6 +1547,26 @@ export const App: React.FC = () => {
               type: res.duplicate ? 'info' : 'success',
             });
           }
+        }}
+      />
+
+      {/* Scan Photo / Business Card Modal */}
+      <ScanPhotoModal
+        isOpen={scanPhotoOpen}
+        onClose={() => setScanPhotoOpen(false)}
+        campaigns={campaigns}
+        activeCampaignId={activeCampaignId || ''}
+        onSaved={async (res) => {
+          await fetchDeck();
+          if (res.status === 'approved') {
+            setCurrentView('contacts');
+          } else {
+            setCurrentView('deck');
+          }
+          setScoutToast({
+            message: res.message,
+            type: 'success',
+          });
         }}
       />
     </div>
