@@ -149,7 +149,7 @@ userRouter.get('/profile', async (c) => {
   });
 });
 
-interface UpdateProfilePayload {
+export interface UpdateProfilePayload {
   name?: string;
   organization?: string;
   companyDescription?: string;
@@ -177,19 +177,12 @@ interface UpdateProfilePayload {
   syncToCrm?: boolean;
 }
 
-// PATCH /api/user/profile - Update user profile & recalibrate search radar with AI
-userRouter.patch('/profile', async (c) => {
-  if (!c.env?.DB) {
-    return c.json({ success: false, error: 'Database binding unavailable' }, 500);
-  }
-
-  const db = getDb(c.env.DB);
-  const user = await getSessionUser(c);
-  if (!user) {
-    return c.json({ success: false, error: 'Unauthorized. Please sign in to update profile.' }, 401);
-  }
-
-  const body = await c.req.json<UpdateProfilePayload>().catch((): UpdateProfilePayload => ({}));
+export async function updateUserProfileAndCampaign(
+  db: Database,
+  env: Bindings,
+  user: typeof schema.users.$inferSelect,
+  body: UpdateProfilePayload
+) {
   const now = new Date().toISOString();
 
   const updates: Partial<typeof schema.users.$inferInsert> = {
@@ -260,7 +253,7 @@ userRouter.patch('/profile', async (c) => {
       productsOffered: finalProducts,
       website: body.website !== undefined ? body.website : (user.website || ''),
     },
-    c.env.OPENAI_API_KEY
+    env.OPENAI_API_KEY
   );
 
   const customQuery = body.icpQuery !== undefined ? body.icpQuery.trim() : '';
@@ -310,9 +303,9 @@ userRouter.patch('/profile', async (c) => {
 
   // Two-way synchronization with CRM (Business Profile & Custom Values)
   let crmSyncResult = null;
-  const creds = await resolveUserGhlCredentials(db, user, c.env);
-  const subaccountId = creds.locationId || user.ghlSubaccountId || c.env.GHL_LOCATION_ID;
-  const apiKey = creds.token || user.ghlApiKey || c.env.GHL_API_KEY;
+  const creds = await resolveUserGhlCredentials(db, user, env);
+  const subaccountId = creds.locationId || user.ghlSubaccountId || env.GHL_LOCATION_ID;
+  const apiKey = creds.token || user.ghlApiKey || env.GHL_API_KEY;
 
   if (body.syncToCrm && subaccountId) {
     try {
@@ -340,8 +333,8 @@ userRouter.patch('/profile', async (c) => {
           userMission: finalMission || undefined,
         },
         apiKey,
-        c.env.GHL_COMPANY_ID,
-        c.env.GHL_AGENCY_API_KEY
+        env.GHL_COMPANY_ID,
+        env.GHL_AGENCY_API_KEY
       );
     } catch (err) {
       console.warn('[User Profile] Error during auto CRM sync:', err);
@@ -353,15 +346,33 @@ userRouter.patch('/profile', async (c) => {
       where: eq(schema.users.id, user.id),
     })) || user;
 
-  return c.json({
+  return {
     success: true,
-    user: await getUserProfileData(db, updatedUser, c.env),
+    user: await getUserProfileData(db, updatedUser, env),
+    updatedUserRow: updatedUser,
     queryPlan,
     crmSyncResult,
     message: crmSyncResult
       ? `Profile saved, AI radar calibrated, and ${crmSyncResult.message}`
       : 'Profile saved and AI search radar calibrated!',
-  });
+  };
+}
+
+// PATCH /api/user/profile - Update user profile & recalibrate search radar with AI
+userRouter.patch('/profile', async (c) => {
+  if (!c.env?.DB) {
+    return c.json({ success: false, error: 'Database binding unavailable' }, 500);
+  }
+
+  const db = getDb(c.env.DB);
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ success: false, error: 'Unauthorized. Please sign in to update profile.' }, 401);
+  }
+
+  const body = await c.req.json<UpdateProfilePayload>().catch((): UpdateProfilePayload => ({}));
+  const { updatedUserRow: _row, ...response } = await updateUserProfileAndCampaign(db, c.env, user, body);
+  return c.json(response);
 });
 
 // Also support PUT /api/user/profile for convenience

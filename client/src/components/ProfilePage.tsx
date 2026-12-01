@@ -27,6 +27,7 @@ import { authFetch } from '../utils/api';
 import { playSound } from '../utils/audio';
 import { startGmailOAuthConnect, disconnectGmailAccount } from '../utils/email';
 import { ExecutiveAvatar } from './ExecutiveAvatar';
+import { McpIntegrationCard } from './McpIntegrationCard';
 
 function ensureArray(val: unknown, fallback: string[] = []): string[] {
   if (Array.isArray(val)) return val;
@@ -1287,6 +1288,9 @@ export const ProfilePage: React.FC<ProfilePageProps> = ({
                   </div>
                 </div>
               </div>
+
+              {/* Card 4c: Connect AI Assistants (MCP) */}
+              <McpIntegrationCard user={user} />
 
               {/* Card 5: CRM Integration & Social Broadcasting Hub */}
               <div className="bg-white rounded-2xl border border-slate-200 p-6 shadow-xs space-y-4">

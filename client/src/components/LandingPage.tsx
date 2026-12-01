@@ -19,11 +19,14 @@ import {
   MousePointerClick,
   Database,
   DollarSign,
+  Copy,
+  Terminal,
 } from 'lucide-react';
 import type { LeadCardData, SwipeAction, SwipeStats, UserProfile } from '../types/lead';
 import { INITIAL_LEADS } from '../data/mockLeads';
 import { SwipeCard } from './SwipeCard';
 import { ActionControls } from './ActionControls';
+import { getTwinFlowMcpUrl } from './McpIntegrationCard';
 
 interface LandingPageProps {
   onLaunchDeck: () => void;
@@ -38,6 +41,7 @@ interface LandingPageProps {
   stats: SwipeStats;
   isCrmConnected?: boolean;
   onOpenCrmSettings?: () => void;
+  onNavigateProfile?: () => void;
 }
 
 export const LandingPage: React.FC<LandingPageProps> = ({
@@ -53,8 +57,17 @@ export const LandingPage: React.FC<LandingPageProps> = ({
   stats,
   isCrmConnected = false,
   onOpenCrmSettings,
+  onNavigateProfile,
 }) => {
   const [activeFaq, setActiveFaq] = useState<number | null>(null);
+  const [copiedMcpUrl, setCopiedMcpUrl] = useState(false);
+  const mcpServerUrl = getTwinFlowMcpUrl();
+
+  const handleCopyMcpUrl = () => {
+    navigator.clipboard.writeText(mcpServerUrl);
+    setCopiedMcpUrl(true);
+    setTimeout(() => setCopiedMcpUrl(false), 1800);
+  };
 
   // Avoid showing "Demo Cleared" prematurely if live deck is empty
   const demoCleared = leads.length === 0 && (stats.approvedCount + stats.passedCount > 0);
@@ -697,6 +710,102 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         </section>
 
         {/* =========================================================================
+            REMOTE MCP SERVER SECTION
+           ========================================================================= */}
+        <section
+          id="mcp-section"
+          className="py-16 px-4 sm:px-6 max-w-7xl mx-auto w-full border-t border-slate-200 scroll-mt-12"
+        >
+          <div className="max-w-4xl mx-auto rounded-3xl bg-white border border-slate-200 p-6 sm:p-10 shadow-xs">
+            <div className="text-center max-w-2xl mx-auto mb-8">
+              <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-blue-50 border border-blue-200 text-blue-700 text-xs font-semibold mb-3">
+                <Terminal className="w-3.5 h-3.5" />
+                <span>Model Context Protocol (MCP)</span>
+              </div>
+              <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900 font-display mb-3">
+                Use TwinFlow Inside Claude, ChatGPT, Cursor &amp; Antigravity
+              </h2>
+              <p className="text-sm text-slate-600 leading-relaxed">
+                Connect your AI assistant directly to TwinFlow&apos;s live remote MCP server with
+                built-in OAuth 2.1 auto-discovery — no local CLI or extra setup required.
+              </p>
+            </div>
+
+            <div className="max-w-2xl mx-auto space-y-5">
+              {/* Copyable Endpoint Box */}
+              <div className="p-3.5 rounded-2xl bg-slate-50 border border-slate-200 flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5">
+                <div className="flex-1 min-w-0 px-3 py-2 rounded-xl bg-white border border-slate-200 font-mono text-xs text-slate-900 truncate select-all">
+                  {mcpServerUrl}
+                </div>
+                <button
+                  type="button"
+                  onClick={handleCopyMcpUrl}
+                  className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold shadow-xs transition-all cursor-pointer shrink-0"
+                >
+                  {copiedMcpUrl ? (
+                    <>
+                      <Check className="w-3.5 h-3.5" />
+                      <span>Copied URL</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-3.5 h-3.5" />
+                      <span>Copy MCP URL</span>
+                    </>
+                  )}
+                </button>
+              </div>
+
+              {/* Highlights */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 text-xs">
+                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-1">
+                  <div className="font-bold text-slate-900">1-Click OAuth 2.1 Auto-Discovery</div>
+                  <p className="text-slate-600 leading-relaxed">
+                    Clients discover{' '}
+                    <code className="font-mono text-[11px] text-blue-700">
+                      /.well-known/oauth-protected-resource
+                    </code>{' '}
+                    automatically and prompt you to authorize access.
+                  </p>
+                </div>
+                <div className="p-4 rounded-2xl bg-slate-50 border border-slate-200/80 space-y-1">
+                  <div className="font-bold text-slate-900">8 Live Pipeline Tools</div>
+                  <p className="text-slate-600 leading-relaxed">
+                    Inspect your Lead Deck, run Live Scouts, approve &amp; sync to CRM, generate
+                    Research Briefs, and broadcast Social News.
+                  </p>
+                </div>
+              </div>
+
+              {/* Primary Action */}
+              <div className="flex justify-center pt-1">
+                {user ? (
+                  <button
+                    type="button"
+                    onClick={() => onNavigateProfile?.()}
+                    className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-xs transition-all cursor-pointer"
+                  >
+                    <Terminal className="w-4 h-4 text-blue-400" />
+                    <span>View MCP Setup &amp; Personal Token</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onOpenAuth('login')}
+                    className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-semibold shadow-xs transition-all cursor-pointer"
+                  >
+                    <Terminal className="w-4 h-4 text-blue-400" />
+                    <span>Sign In for MCP Setup</span>
+                    <ChevronRight className="w-3.5 h-3.5" />
+                  </button>
+                )}
+              </div>
+            </div>
+          </div>
+        </section>
+
+        {/* =========================================================================
             FAQ ACCORDION
            ========================================================================= */}
         <section className="py-16 px-4 sm:px-6 max-w-7xl mx-auto w-full border-t border-slate-200 bg-white">
@@ -734,6 +843,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               {
                 q: 'What does the "Branch Out" feature do?',
                 a: 'Branch Out uses our knowledge graph to discover sister decision-makers inside the same company or peer competitors in the same market, multiplying each signal into multiple warm pipeline opportunities.',
+              },
+              {
+                q: 'Can I add TwinFlow as an MCP server in Claude, ChatGPT, or Cursor?',
+                a: 'Yes! TwinFlow hosts a live remote MCP server at https://www.twinflow.co/mcp with OAuth 2.1 auto-discovery. Sign in and open Profile → Connect AI Assistants (MCP) to copy the MCP URL, JSON config, and your Personal TwinFlow Token (also used on the OAuth sign-in screen for Google Sign-In accounts).',
               },
             ].map((faq, idx) => (
               <div
@@ -823,6 +936,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               className="hover:text-slate-900 transition-colors"
             >
               Live Demo
+            </button>
+            <button
+              type="button"
+              onClick={() => scrollToSection('mcp-section')}
+              className="hover:text-slate-900 transition-colors"
+            >
+              MCP Server
             </button>
             {onOpenCrmSettings && (
               <button

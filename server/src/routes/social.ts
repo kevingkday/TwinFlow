@@ -7,6 +7,24 @@ import { resolveUserGhlCredentials } from '../services/ghlOAuth';
 
 export const socialRouter = new Hono<{ Bindings: Bindings }>();
 
+export async function getUserSocialAccounts(
+  db: ReturnType<typeof getDb>,
+  env: Bindings,
+  user: typeof schema.users.$inferSelect
+) {
+  const creds = await resolveUserGhlCredentials(db, user, env);
+  const subaccountId = creds.locationId || user.ghlSubaccountId || env.GHL_LOCATION_ID || 'default_subaccount';
+  const apiKey = creds.token || user.ghlApiKey || env.GHL_API_KEY || '';
+  const result = await getSocialAccounts(subaccountId, apiKey);
+
+  return {
+    accounts: result.accounts,
+    mock: result.mock,
+    subaccountId,
+    isCrmConnected: creds.authMethod === 'oauth' || creds.authMethod === 'pit',
+  };
+}
+
 // GET /api/social/accounts - Fetch connected social accounts for the user's CRM sub-account
 socialRouter.get('/accounts', async (c) => {
   const user = await getSessionUser(c);
@@ -15,22 +33,15 @@ socialRouter.get('/accounts', async (c) => {
   }
 
   const db = getDb(c.env.DB);
-  const creds = await resolveUserGhlCredentials(db, user, c.env);
-  const subaccountId = creds.locationId || user.ghlSubaccountId || c.env.GHL_LOCATION_ID || 'default_subaccount';
-  const apiKey = creds.token || user.ghlApiKey || c.env.GHL_API_KEY || '';
-
-  const result = await getSocialAccounts(subaccountId, apiKey);
+  const result = await getUserSocialAccounts(db, c.env, user);
 
   return c.json({
     success: true,
-    accounts: result.accounts,
-    mock: result.mock,
-    subaccountId,
-    isCrmConnected: creds.authMethod === 'oauth' || creds.authMethod === 'pit',
+    ...result,
   });
 });
 
-interface PublishNewsPayload {
+export interface PublishNewsPayload {
   title: string;
   summary: string;
   accountIds: string[];
@@ -39,35 +50,43 @@ interface PublishNewsPayload {
   companyName?: string;
 }
 
-// POST /api/social/publish - Push announcement/news to CRM Social Planner channels & store in signals
-socialRouter.post('/publish', async (c) => {
-  const user = await getSessionUser(c);
-  if (!user) {
-    return c.json({ success: false, error: 'Unauthorized' }, 401);
-  }
-
-  const body = await c.req.json<PublishNewsPayload>().catch((): PublishNewsPayload => ({
-    title: '',
-    summary: '',
-    accountIds: [],
-  }));
-
+export async function publishAnnouncementForUser(
+  db: ReturnType<typeof getDb> | null,
+  env: Bindings,
+  user: typeof schema.users.$inferSelect,
+  body: PublishNewsPayload
+): Promise<
+  | { success: false; status: number; error: string }
+  | {
+      success: true;
+      ghlResult: Awaited<ReturnType<typeof publishSocialPost>>;
+      channelsPushed: number;
+      signalId: string | null;
+      message: string;
+    }
+> {
   const title = (body.title || '').trim();
   const summary = (body.summary || '').trim();
   const accountIds = Array.isArray(body.accountIds) ? body.accountIds : [];
 
   if (!title || !summary) {
-    return c.json({ success: false, error: 'Headline and announcement summary are required.' }, 400);
+    return { success: false, status: 400, error: 'Headline and announcement summary are required.' };
   }
 
   if (accountIds.length === 0) {
-    return c.json({ success: false, error: 'Please select at least one social media channel to publish to.' }, 400);
+    return {
+      success: false,
+      status: 400,
+      error: 'Please select at least one social media channel to publish to.',
+    };
   }
 
-  const db = getDb(c.env.DB);
-  const creds = await resolveUserGhlCredentials(db, user, c.env);
-  const subaccountId = creds.locationId || user.ghlSubaccountId || c.env.GHL_LOCATION_ID || 'default_subaccount';
-  const apiKey = creds.token || user.ghlApiKey || c.env.GHL_API_KEY || '';
+  const resolvedDb = db || (env.DB ? getDb(env.DB) : null);
+  const creds = resolvedDb
+    ? await resolveUserGhlCredentials(resolvedDb, user, env)
+    : { locationId: user.ghlSubaccountId || env.GHL_LOCATION_ID, token: user.ghlApiKey || env.GHL_API_KEY, authMethod: 'none' as const };
+  const subaccountId = creds.locationId || user.ghlSubaccountId || env.GHL_LOCATION_ID || 'default_subaccount';
+  const apiKey = creds.token || user.ghlApiKey || env.GHL_API_KEY || '';
 
   // 1. Post to GoHighLevel Social Planner API
   const ghlResult = await publishSocialPost(
@@ -82,13 +101,13 @@ socialRouter.post('/publish', async (c) => {
   );
 
   // 2. Also register this published announcement as a signal in the user's intelligence deck
-  if (c.env?.DB) {
+  let signalId: string | null = null;
+  if (resolvedDb) {
     try {
-      const db = getDb(c.env.DB);
-      const signalId = `news_${Date.now().toString(36)}_${Math.random().toString(36).substring(2, 6)}`;
+      signalId = `news_${Date.now().toString(36)}_${Math.random().toString(36).substring(2, 6)}`;
       const now = new Date().toISOString();
 
-      await db.insert(schema.signals).values({
+      await resolvedDb.insert(schema.signals).values({
         id: signalId,
         userId: user.id,
         campaignId: user.activeCampaignId || null,
@@ -109,41 +128,68 @@ socialRouter.post('/publish', async (c) => {
       });
     } catch (err) {
       console.warn('[Social Publish] Could not persist signal to DB:', err);
+      signalId = null;
     }
+  }
+
+  return {
+    success: true,
+    ghlResult,
+    channelsPushed: accountIds.length,
+    signalId,
+    message: ghlResult.message || `Published to ${accountIds.length} social channels successfully!`,
+  };
+}
+
+// POST /api/social/publish - Push announcement/news to CRM Social Planner channels & store in signals
+socialRouter.post('/publish', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ success: false, error: 'Unauthorized' }, 401);
+  }
+
+  const body = await c.req.json<PublishNewsPayload>().catch((): PublishNewsPayload => ({
+    title: '',
+    summary: '',
+    accountIds: [],
+  }));
+
+  const db = c.env?.DB ? getDb(c.env.DB) : null;
+  const result = await publishAnnouncementForUser(db, c.env, user, body);
+  if (!result.success) {
+    return c.json({ success: false, error: result.error }, result.status as 400);
   }
 
   return c.json({
     success: true,
-    ghlResult,
-    channelsPushed: accountIds.length,
-    message: ghlResult.message || `Published to ${accountIds.length} social channels successfully!`,
+    ghlResult: result.ghlResult,
+    channelsPushed: result.channelsPushed,
+    message: result.message,
   });
 });
 
-interface AiDraftPayload {
+export interface AiDraftPayload {
   topic: string;
   keyPoints?: string;
   companyName?: string;
   tone?: 'executive' | 'exciting' | 'educational';
 }
 
-// POST /api/social/ai-draft - AI assistant to generate multi-platform social announcements
-socialRouter.post('/ai-draft', async (c) => {
-  const user = await getSessionUser(c);
-  if (!user) {
-    return c.json({ success: false, error: 'Unauthorized' }, 401);
-  }
-
-  const body = await c.req.json<AiDraftPayload>().catch((): AiDraftPayload => ({ topic: '' }));
+export async function generateAnnouncementDraft(
+  env: Bindings,
+  user: typeof schema.users.$inferSelect,
+  body: AiDraftPayload
+): Promise<{
+  headline: string;
+  summary: string;
+  linkedinPost: string;
+  twitterPost: string;
+  facebookPost: string;
+}> {
   const topic = (body.topic || '').trim();
   const keyPoints = (body.keyPoints || '').trim();
   const company = (body.companyName || user.organization || user.name || 'Our Company').trim();
-
-  if (!topic) {
-    return c.json({ success: false, error: 'Please enter a topic or rough announcement notes.' }, 400);
-  }
-
-  const cleanKey = (c.env.OPENAI_API_KEY || '').trim();
+  const cleanKey = (env.OPENAI_API_KEY || '').trim();
 
   if (cleanKey && cleanKey.startsWith('sk-') && !cleanKey.includes('your_')) {
     try {
@@ -187,29 +233,43 @@ Tone: ${body.tone || 'executive'}`;
       });
 
       if (res.ok) {
-        const data = await res.json() as { choices?: Array<{ message?: { content?: string } }> };
+        const data = (await res.json()) as { choices?: Array<{ message?: { content?: string } }> };
         const rawContent = data.choices?.[0]?.message?.content || '{}';
         const parsed = JSON.parse(rawContent);
-
-        return c.json({
-          success: true,
-          draft: parsed,
-        });
+        if (parsed.headline && parsed.summary) {
+          return parsed;
+        }
       }
     } catch (err) {
       console.warn('[Social AI Draft] OpenAI error:', err);
     }
   }
 
-  // High-fidelity fallback draft
+  return {
+    headline: `${company} Announces Milestone: ${topic}`,
+    summary: `${company} is proud to announce significant operational progress regarding ${topic}. ${keyPoints ? `Key highlights include: ${keyPoints}.` : ''} This catalyst marks an exciting next chapter for our team and clients.`,
+    linkedinPost: `Excited to share our latest milestone at ${company}!\n\nWe're officially rolling out our new updates around ${topic}.\n\n${keyPoints ? `Here's what this means:\n• ${keyPoints.split('\n').join('\n• ')}\n\n` : ''}Looking forward to partnering with industry leaders as we expand. What are your thoughts on this shift? Let's connect below!`,
+    twitterPost: `Big news from ${company}! We're officially announcing: ${topic}. Stay tuned as we scale up our pipeline. #B2B #Growth`,
+    facebookPost: `We're thrilled to share our latest announcement with our community! ${topic}. Thank you for your continued trust and partnership with ${company}.`,
+  };
+}
+
+// POST /api/social/ai-draft - AI assistant to generate multi-platform social announcements
+socialRouter.post('/ai-draft', async (c) => {
+  const user = await getSessionUser(c);
+  if (!user) {
+    return c.json({ success: false, error: 'Unauthorized' }, 401);
+  }
+
+  const body = await c.req.json<AiDraftPayload>().catch((): AiDraftPayload => ({ topic: '' }));
+  const topic = (body.topic || '').trim();
+  if (!topic) {
+    return c.json({ success: false, error: 'Please enter a topic or rough announcement notes.' }, 400);
+  }
+
+  const draft = await generateAnnouncementDraft(c.env, user, body);
   return c.json({
     success: true,
-    draft: {
-      headline: `${company} Announces Milestone: ${topic}`,
-      summary: `${company} is proud to announce significant operational progress regarding ${topic}. ${keyPoints ? `Key highlights include: ${keyPoints}.` : ''} This catalyst marks an exciting next chapter for our team and clients.`,
-      linkedinPost: `Excited to share our latest milestone at ${company}!\n\nWe're officially rolling out our new updates around ${topic}.\n\n${keyPoints ? `Here's what this means:\n• ${keyPoints.split('\n').join('\n• ')}\n\n` : ''}Looking forward to partnering with industry leaders as we expand. What are your thoughts on this shift? Let's connect below!`,
-      twitterPost: `Big news from ${company}! We're officially announcing: ${topic}. Stay tuned as we scale up our pipeline. #B2B #Growth`,
-      facebookPost: `We're thrilled to share our latest announcement with our community! ${topic}. Thank you for your continued trust and partnership with ${company}.`,
-    },
+    draft,
   });
 });

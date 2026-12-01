@@ -1258,6 +1258,7 @@ export const App: React.FC = () => {
           stats={stats}
           isCrmConnected={Boolean(userProfile?.hasCustomGhlKey || userProfile?.isGhlConnected)}
           onOpenCrmSettings={() => setGhlSettingsOpen(true)}
+          onNavigateProfile={() => handleNavigate('profile')}
         />
       ) : currentView === 'profile' ? (
         <ProfilePage

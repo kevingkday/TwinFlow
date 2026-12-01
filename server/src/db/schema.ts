@@ -350,6 +350,71 @@ export const researchBriefs = sqliteTable('research_briefs', {
 });
 
 /**
+ * MCP OAuth 2.1 Dynamic Clients (RFC 7591)
+ */
+export const mcpOauthClients = sqliteTable('mcp_oauth_clients', {
+  id: text('id').primaryKey(),
+  clientId: text('client_id').notNull().unique(),
+  clientSecretHash: text('client_secret_hash'),
+  clientName: text('client_name').notNull(),
+  redirectUrisJson: text('redirect_uris_json').notNull(),
+  tokenEndpointAuthMethod: text('token_endpoint_auth_method').notNull().default('none'),
+  createdAt: integer('created_at').notNull(),
+});
+
+/**
+ * MCP OAuth 2.1 Authorization Codes (PKCE S256)
+ */
+export const mcpOauthCodes = sqliteTable('mcp_oauth_codes', {
+  id: text('id').primaryKey(),
+  codeHash: text('code_hash').notNull().unique(),
+  clientId: text('client_id').notNull(),
+  userId: text('user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  redirectUri: text('redirect_uri').notNull(),
+  scope: text('scope').notNull().default(''),
+  codeChallenge: text('code_challenge').notNull(),
+  codeChallengeMethod: text('code_challenge_method').notNull().default('S256'),
+  expiresAt: integer('expires_at').notNull(),
+  usedAt: integer('used_at'),
+  createdAt: integer('created_at').notNull(),
+});
+
+/**
+ * MCP OAuth 2.1 Access Tokens (SHA-256 hashed)
+ */
+export const mcpOauthTokens = sqliteTable('mcp_oauth_tokens', {
+  id: text('id').primaryKey(),
+  tokenHash: text('token_hash').notNull().unique(),
+  clientId: text('client_id').notNull(),
+  userId: text('user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  scope: text('scope').notNull().default(''),
+  expiresAt: integer('expires_at').notNull(),
+  revokedAt: integer('revoked_at'),
+  lastUsedAt: integer('last_used_at'),
+  createdAt: integer('created_at').notNull(),
+});
+
+/**
+ * MCP OAuth 2.1 Refresh Tokens (SHA-256 hashed, rotated on use)
+ */
+export const mcpOauthRefreshTokens = sqliteTable('mcp_oauth_refresh_tokens', {
+  id: text('id').primaryKey(),
+  tokenHash: text('token_hash').notNull().unique(),
+  clientId: text('client_id').notNull(),
+  userId: text('user_id')
+    .notNull()
+    .references(() => users.id, { onDelete: 'cascade' }),
+  scope: text('scope').notNull().default(''),
+  expiresAt: integer('expires_at').notNull(),
+  revokedAt: integer('revoked_at'),
+  createdAt: integer('created_at').notNull(),
+});
+
+/**
  * Drizzle ORM Relations
  */
 export const usersRelations = relations(users, ({ many, one }) => ({

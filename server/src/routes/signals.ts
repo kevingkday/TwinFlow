@@ -218,6 +218,145 @@ export async function seedStarterSignalsForUser(
  * Returns up to 10 unreviewed signals ('queued') with extracted contact and initial draft,
  * along with the current operator user stats (credits, streak, points).
  */
+export async function getQueuedLeadDeckForUser(
+  db: ReturnType<typeof getDb>,
+  user: typeof schema.users.$inferSelect,
+  options?: { campaignId?: string | null; limit?: number }
+) {
+  // Only this account's queued signals. Other users' rows, including
+  // unassigned campaign rows, are excluded in the D1 query.
+  const targetCampaignId = options?.campaignId !== undefined ? options.campaignId : user.activeCampaignId;
+  const limit = Math.max(1, Math.min(options?.limit ?? 100, 100));
+  const deckConditions = [
+    eq(schema.signals.status, 'queued'),
+    eq(schema.signals.userId, user.id),
+  ];
+  if (targetCampaignId) {
+    deckConditions.push(eq(schema.signals.campaignId, targetCampaignId));
+  }
+
+  const queuedSignals = await db.query.signals.findMany({
+    where: and(...deckConditions),
+    limit,
+    orderBy: [desc(schema.signals.createdAt)],
+    with: {
+      contacts: {
+        with: {
+          outreachDrafts: true,
+        },
+      },
+      outreachDrafts: true,
+    },
+  });
+
+  const approvedCountRes = await db
+    .select({ count: sql<number>`count(*)` })
+    .from(schema.signals)
+    .where(and(eq(schema.signals.status, 'approved'), eq(schema.signals.userId, user.id)));
+  const approvedCount = Number(approvedCountRes[0]?.count || 0);
+
+  const dismissedCountRes = await db
+    .select({ count: sql<number>`count(*)` })
+    .from(schema.signals)
+    .where(and(eq(schema.signals.status, 'dismissed'), eq(schema.signals.userId, user.id)));
+  const dismissedCount = Number(dismissedCountRes[0]?.count || 0);
+
+  // Keep demo leads out of the real queue: filter out any legacy seeded demo rows.
+  const demoUrlSet = new Set(publicDemoSignals().map((d) => d.sourceUrl));
+  const realQueuedSignals = queuedSignals.filter((sig) => !demoUrlSet.has(sig.sourceUrl));
+
+  // Format cards for the frontend deck & MCP clients
+  const formattedCards = realQueuedSignals.map((sig) => {
+    let bullets: string[] = [];
+    try {
+      bullets = JSON.parse(sig.summaryBullets);
+    } catch {
+      bullets = sig.summaryBullets ? [sig.summaryBullets] : [];
+    }
+
+    const primaryContact = sig.contacts?.[0] || null;
+    const primaryDraft = sig.outreachDrafts?.[0] || primaryContact?.outreachDrafts?.[0] || null;
+
+    const allContacts = (sig.contacts && sig.contacts.length > 0)
+      ? sig.contacts.map((c: any) => ({
+          id: c.id,
+          name: c.name,
+          title: c.title,
+          company: sig.companyName,
+          email: c.email || undefined,
+          linkedinUrl: c.linkedinUrl || undefined,
+          avatarUrl: c.avatarUrl || null,
+          isEnriched: Boolean(c.email || c.linkedinUrl),
+        }))
+      : (primaryContact ? [{
+          id: primaryContact.id,
+          name: primaryContact.name,
+          title: primaryContact.title,
+          company: sig.companyName,
+          email: primaryContact.email || undefined,
+          linkedinUrl: primaryContact.linkedinUrl || undefined,
+          avatarUrl: primaryContact.avatarUrl || null,
+          isEnriched: Boolean(primaryContact.email || primaryContact.linkedinUrl),
+        }] : []);
+
+    const fallbackSummary = bullets.length > 0
+      ? `${sig.companyName} reported a key ${sig.signalType.toLowerCase()} milestone: ${bullets[0]}. This operational catalyst triggers immediate strategic outreach.`
+      : `${sig.signalType} catalyst reported for ${sig.companyName}.`;
+
+    return {
+      id: sig.id,
+      parentSignalId: sig.parentSignalId || null,
+      title: sig.title,
+      sourceUrl: sig.sourceUrl,
+      publishedAt: sig.publishedAt,
+      summaryBullets: bullets,
+      articleSummary: sig.articleSummary || fallbackSummary,
+      companyName: sig.companyName,
+      signalType: sig.signalType,
+      industryTags: sig.industryTags ? (JSON.parse(sig.industryTags) as string[]) : [],
+      fitScore: typeof sig.fitScore === 'number' ? sig.fitScore : null,
+      whyMatched: sig.whyMatched || null,
+      triggerSentence: sig.triggerSentence || null,
+      status: sig.status,
+      contacts: allContacts,
+      contact: primaryContact
+        ? {
+            id: primaryContact.id,
+            name: primaryContact.name,
+            title: primaryContact.title,
+            company: sig.companyName,
+            email: primaryContact.email,
+            linkedinUrl: primaryContact.linkedinUrl,
+            avatarUrl: primaryContact.avatarUrl || null,
+            isEnriched: Boolean(primaryContact.email || primaryContact.linkedinUrl),
+            ghlContactId: primaryContact.ghlContactId,
+          }
+        : null,
+      outreachDraft: primaryDraft
+        ? {
+            id: primaryDraft.id,
+            subject: primaryDraft.subject,
+            body: primaryDraft.body,
+            status: primaryDraft.status,
+          }
+        : null,
+    };
+  });
+
+  const demoSignals =
+    formattedCards.length === 0 && approvedCount + dismissedCount === 0
+      ? publicDemoSignals()
+      : [];
+
+  return {
+    count: formattedCards.length,
+    signals: formattedCards,
+    demoSignals,
+    approvedCount,
+    dismissedCount,
+  };
+}
+
 signalsRouter.get('/deck', async (c) => {
   try {
     const sessionUser = c.env?.DB ? await getSessionUser(c) : null;
@@ -250,136 +389,15 @@ signalsRouter.get('/deck', async (c) => {
     const db = getDb(c.env.DB);
     const user = sessionUser;
 
-    // Only this account's queued signals. Other users' rows, including
-    // unassigned campaign rows, are excluded in the D1 query.
     const targetCampaignId = c.req.query('campaignId') || user.activeCampaignId;
-    const deckConditions = [
-      eq(schema.signals.status, 'queued'),
-      eq(schema.signals.userId, user.id),
-    ];
-    if (targetCampaignId) {
-      deckConditions.push(eq(schema.signals.campaignId, targetCampaignId));
-    }
-
-    let queuedSignals = await db.query.signals.findMany({
-      where: and(...deckConditions),
-      limit: 100,
-      orderBy: [desc(schema.signals.createdAt)],
-      with: {
-        contacts: {
-          with: {
-            outreachDrafts: true,
-          },
-        },
-        outreachDrafts: true,
-      },
-    });
-
-    const approvedCountRes = await db
-      .select({ count: sql<number>`count(*)` })
-      .from(schema.signals)
-      .where(and(eq(schema.signals.status, 'approved'), eq(schema.signals.userId, user.id)));
-    const approvedCount = Number(approvedCountRes[0]?.count || 0);
-
-    const dismissedCountRes = await db
-      .select({ count: sql<number>`count(*)` })
-      .from(schema.signals)
-      .where(and(eq(schema.signals.status, 'dismissed'), eq(schema.signals.userId, user.id)));
-    const dismissedCount = Number(dismissedCountRes[0]?.count || 0);
-
-    // Keep demo leads out of the real queue: filter out any legacy seeded demo rows.
-    const demoUrlSet = new Set(publicDemoSignals().map((d) => d.sourceUrl));
-    const realQueuedSignals = queuedSignals.filter((sig) => !demoUrlSet.has(sig.sourceUrl));
-
-    // Format cards for the frontend deck
-    const formattedCards = realQueuedSignals.map((sig) => {
-      let bullets: string[] = [];
-      try {
-        bullets = JSON.parse(sig.summaryBullets);
-      } catch {
-        bullets = sig.summaryBullets ? [sig.summaryBullets] : [];
-      }
-
-      const primaryContact = sig.contacts?.[0] || null;
-      const primaryDraft = sig.outreachDrafts?.[0] || primaryContact?.outreachDrafts?.[0] || null;
-
-      const allContacts = (sig.contacts && sig.contacts.length > 0)
-        ? sig.contacts.map((c: any) => ({
-            id: c.id,
-            name: c.name,
-            title: c.title,
-            company: sig.companyName,
-            email: c.email || undefined,
-            linkedinUrl: c.linkedinUrl || undefined,
-            avatarUrl: c.avatarUrl || null,
-            isEnriched: Boolean(c.email || c.linkedinUrl),
-          }))
-        : (primaryContact ? [{
-            id: primaryContact.id,
-            name: primaryContact.name,
-            title: primaryContact.title,
-            company: sig.companyName,
-            email: primaryContact.email || undefined,
-            linkedinUrl: primaryContact.linkedinUrl || undefined,
-            avatarUrl: primaryContact.avatarUrl || null,
-            isEnriched: Boolean(primaryContact.email || primaryContact.linkedinUrl),
-          }] : []);
-
-      const fallbackSummary = bullets.length > 0
-        ? `${sig.companyName} reported a key ${sig.signalType.toLowerCase()} milestone: ${bullets[0]}. This operational catalyst triggers immediate strategic outreach.`
-        : `${sig.signalType} catalyst reported for ${sig.companyName}.`;
-
-      return {
-        id: sig.id,
-        parentSignalId: sig.parentSignalId || null,
-        title: sig.title,
-        sourceUrl: sig.sourceUrl,
-        publishedAt: sig.publishedAt,
-        summaryBullets: bullets,
-        articleSummary: sig.articleSummary || fallbackSummary,
-        companyName: sig.companyName,
-        signalType: sig.signalType,
-        industryTags: sig.industryTags ? (JSON.parse(sig.industryTags) as string[]) : [],
-        fitScore: typeof sig.fitScore === 'number' ? sig.fitScore : null,
-        whyMatched: sig.whyMatched || null,
-        triggerSentence: sig.triggerSentence || null,
-        status: sig.status,
-        contacts: allContacts,
-        contact: primaryContact
-          ? {
-              id: primaryContact.id,
-              name: primaryContact.name,
-              title: primaryContact.title,
-              company: sig.companyName,
-              email: primaryContact.email,
-              linkedinUrl: primaryContact.linkedinUrl,
-              avatarUrl: primaryContact.avatarUrl || null,
-              isEnriched: Boolean(primaryContact.email || primaryContact.linkedinUrl),
-              ghlContactId: primaryContact.ghlContactId,
-            }
-          : null,
-        outreachDraft: primaryDraft
-          ? {
-              id: primaryDraft.id,
-              subject: primaryDraft.subject,
-              body: primaryDraft.body,
-              status: primaryDraft.status,
-            }
-          : null,
-      };
-    });
-
-    const demoSignals =
-      formattedCards.length === 0 && approvedCount + dismissedCount === 0
-        ? publicDemoSignals()
-        : [];
+    const deck = await getQueuedLeadDeckForUser(db, user, { campaignId: targetCampaignId, limit: 100 });
 
     return c.json({
       success: true,
-      count: formattedCards.length,
-      signals: formattedCards,
-      demoSignals,
-      approvedCount,
+      count: deck.count,
+      signals: deck.signals,
+      demoSignals: deck.demoSignals,
+      approvedCount: deck.approvedCount,
       user: {
         id: user.id,
         email: user.email,
@@ -645,6 +663,33 @@ signalsRouter.get('/ingest/status/:jobId', async (c) => {
   }
 });
 
+export async function runSynchronousScoutForUser(
+  db: ReturnType<typeof getDb>,
+  env: Bindings,
+  user: typeof schema.users.$inferSelect,
+  options?: { query?: string; limit?: number }
+) {
+  if (user.creditBalance < SCOUT_RUN_CREDIT_COST) {
+    return {
+      success: false as const,
+      status: 402,
+      insufficientCredits: true,
+      error: `Insufficient credits. Scouting requires ${SCOUT_RUN_CREDIT_COST} credits (current balance: ${user.creditBalance}).`,
+      creditBalance: user.creditBalance,
+    };
+  }
+
+  const customQuery = options?.query?.trim() || '';
+  const limit = Math.max(1, Math.min(options?.limit || 3, 10));
+
+  const state = await prepareScoutState(env, user, customQuery, limit);
+  while (state.nextIndex < state.winners.length && state.ingestedSignals.length < state.limit) {
+    await processWinnerArticle(db, env, user, state, state.winners[state.nextIndex]);
+    state.nextIndex += 1;
+  }
+  return finalizeScoutState(db, user, state);
+}
+
 signalsRouter.post('/ingest', async (c) => {
   if (!c.env?.DB) {
     return c.json({ success: false, error: 'Cloudflare D1 binding (DB) is missing.' }, 500);
@@ -748,12 +793,13 @@ signalsRouter.post('/ingest', async (c) => {
 
   try {
     const db = getDb(c.env.DB);
-    const state = await prepareScoutState(c.env, user, customQuery, limit);
-    while (state.nextIndex < state.winners.length && state.ingestedSignals.length < state.limit) {
-      await processWinnerArticle(db, c.env, user, state, state.winners[state.nextIndex]);
-      state.nextIndex += 1;
+    const result = await runSynchronousScoutForUser(db, c.env, user, {
+      query: customQuery,
+      limit,
+    });
+    if (!result.success) {
+      return c.json(result, (result.status || 402) as 402);
     }
-    const result = await finalizeScoutState(db, user, state);
     return c.json(result);
   } catch (error) {
     console.error('Error during signal ingestion pipeline:', error);
@@ -1556,7 +1602,7 @@ async function finalizeScoutState(
     }
 
     return {
-      success: true,
+      success: true as const,
       ingestedCount: ingestedSignals.length,
       creditsDeducted,
       creditBalance: newCreditBalance,
@@ -1733,6 +1779,299 @@ signalsRouter.post('/:id/enrich-contact', async (c) => {
  * - Marks signals.status to 'dismissed'.
  * - Resets streak to 0.
  */
+export async function triageSignalForUser(
+  db: ReturnType<typeof getDb>,
+  env: Bindings,
+  currentUser: typeof schema.users.$inferSelect,
+  input: {
+    signalId: string;
+    action: 'approve' | 'pass';
+    customSubject?: string;
+    customBody?: string;
+  }
+): Promise<
+  | {
+      success: false;
+      status: number;
+      error: string;
+      crmNotConnected?: boolean;
+      insufficientCredits?: boolean;
+      user?: {
+        id: string;
+        creditBalance: number;
+        streakCount: number;
+        totalPoints: number;
+      };
+    }
+  | {
+      success: true;
+      action: 'approve' | 'pass';
+      signal: { id: string; status: 'approved' | 'dismissed' };
+      user: {
+        id: string;
+        creditBalance: number;
+        streakCount: number;
+        totalPoints: number;
+      };
+      ghl?: {
+        contactId: string;
+        synced: boolean;
+        mock?: boolean;
+      };
+      creditsDeducted?: number;
+      pointsAwarded?: number;
+      message: string;
+    }
+> {
+  const { signalId, action, customSubject, customBody } = input;
+
+  const existingSignal = await db.query.signals.findFirst({
+    where: eq(schema.signals.id, signalId),
+    with: {
+      contacts: true,
+      outreachDrafts: true,
+    },
+  });
+
+  if (!existingSignal || !ownsSignal(existingSignal, currentUser.id)) {
+    return { success: false, status: 404, error: `Signal "${signalId}" not found.` };
+  }
+
+  const now = new Date().toISOString();
+
+  if (action === 'approve') {
+    // 1. Verify user has active HighLevel connection (OAuth or Private Integration Token)
+    const creds = await resolveUserGhlCredentials(db, currentUser, env);
+    if (creds.authMethod === 'mock' || !creds.token || creds.token.length <= 10 || creds.token.includes('your_')) {
+      return {
+        success: false,
+        status: 400,
+        crmNotConnected: true,
+        error: 'GoHighLevel CRM connection required. Please connect your HighLevel account or configure your private token in CRM Settings before approving leads.',
+        user: {
+          id: currentUser.id,
+          creditBalance: currentUser.creditBalance,
+          streakCount: currentUser.streakCount,
+          totalPoints: currentUser.totalPoints,
+        },
+      };
+    }
+
+    // 2. Verify user has enough credits
+    if (currentUser.creditBalance < APPROVAL_CREDIT_COST) {
+      return {
+        success: false,
+        status: 402,
+        insufficientCredits: true,
+        error: `Insufficient credits. Minimum ${APPROVAL_CREDIT_COST} credits required per approved lead.`,
+        user: {
+          id: currentUser.id,
+          creditBalance: currentUser.creditBalance,
+          streakCount: currentUser.streakCount,
+          totalPoints: currentUser.totalPoints,
+        },
+      };
+    }
+
+    // 3. Prepare contact & draft information
+    const primaryContact = existingSignal.contacts?.[0];
+    const primaryDraft = existingSignal.outreachDrafts?.[0];
+
+    const contactName = (primaryContact?.name || '').trim();
+    const nameParts = contactName ? contactName.split(/\s+/) : [];
+    const firstName = nameParts[0] || '';
+    const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : '';
+    const email = primaryContact?.email || null;
+    const companyName = existingSignal.companyName;
+
+    // 4. Push to CRM (User's subaccount + OAuth or Private Integration Token)
+    const subaccountId = creds.locationId || currentUser.ghlSubaccountId || env?.GHL_LOCATION_ID || 'y3KLRBUZzf2t45o7rzp9';
+    const userGhlKey = creds.token;
+
+    const ghlContact = await upsertContact(
+      subaccountId,
+      {
+        firstName,
+        lastName,
+        email,
+        companyName,
+        sourceUrl: existingSignal.sourceUrl,
+        signalTitle: existingSignal.title,
+        tags: ['twinflow-signal', existingSignal.signalType],
+      },
+      userGhlKey
+    );
+
+    if (!ghlContact.success) {
+      return {
+        success: false,
+        status: 400,
+        error: ghlContact.error || 'Failed to sync lead to CRM.',
+        user: {
+          id: currentUser.id,
+          creditBalance: currentUser.creditBalance,
+          streakCount: currentUser.streakCount,
+          totalPoints: currentUser.totalPoints,
+        },
+      };
+    }
+
+    // Format comprehensive intelligence note for GHL
+    let bulletsFormatted = '';
+    try {
+      const bullets = JSON.parse(existingSignal.summaryBullets) as string[];
+      bulletsFormatted = bullets.map((b, i) => `${i + 1}. ${b}`).join('\n');
+    } catch {
+      bulletsFormatted = existingSignal.summaryBullets;
+    }
+
+    const finalSubject = customSubject || primaryDraft?.subject || `Re: ${existingSignal.title}`;
+    const finalBody = customBody || primaryDraft?.body || '';
+
+    const noteContent = `🎯 TWINFLOW SIGNAL INTELLIGENCE
+Headline: ${existingSignal.title}
+Signal Type: ${existingSignal.signalType}
+Source: ${existingSignal.sourceUrl}
+
+KEY REASONS TO REACH OUT:
+${bulletsFormatted}
+
+----------------------------------------
+GENERATED OUTREACH PITCH:
+Subject: ${finalSubject}
+
+${finalBody}`;
+
+    await createNote(subaccountId, ghlContact.id, noteContent, userGhlKey);
+
+    // Optional: Place lead in configured GHL pipeline stage
+    if (env?.GHL_PIPELINE_ID && env?.GHL_STAGE_ID) {
+      await createOpportunity(
+        subaccountId,
+        ghlContact.id,
+        env.GHL_PIPELINE_ID,
+        env.GHL_STAGE_ID,
+        `${companyName} - Signal Lead`,
+        userGhlKey
+      );
+    }
+
+    // 4. Update contacts table with ghl_contact_id
+    if (primaryContact) {
+      await db
+        .update(schema.contacts)
+        .set({ ghlContactId: ghlContact.id, updatedAt: now })
+        .where(eq(schema.contacts.id, primaryContact.id));
+    }
+
+    // 5. Update signals.status to 'approved'
+    await db
+      .update(schema.signals)
+      .set({ status: 'approved', updatedAt: now })
+      .where(eq(schema.signals.id, signalId));
+    await recordQuerySignalOutcome(db, existingSignal.queryId, 'saved');
+
+    // 6. Update outreach_drafts.status to 'queued'
+    if (existingSignal.outreachDrafts && existingSignal.outreachDrafts.length > 0) {
+      const draftUpdates: Partial<typeof schema.outreachDrafts.$inferInsert> = {
+        status: 'queued',
+        updatedAt: now,
+      };
+      if (customSubject) draftUpdates.subject = customSubject;
+      if (customBody) draftUpdates.body = customBody;
+
+      await db
+        .update(schema.outreachDrafts)
+        .set(draftUpdates)
+        .where(eq(schema.outreachDrafts.signalId, signalId));
+    }
+
+    // 7. Debit 10 credits, increment streak (+1), add gamified points
+    const newCreditBalance = currentUser.creditBalance - APPROVAL_CREDIT_COST;
+    const newStreak = currentUser.streakCount + 1;
+    const pointsEarned = 50 + Math.floor(newStreak / 3) * 25; // Bonus multiplier for streaks
+    const newTotalPoints = currentUser.totalPoints + pointsEarned;
+
+    await db
+      .update(schema.users)
+      .set({
+        creditBalance: newCreditBalance,
+        streakCount: newStreak,
+        totalPoints: newTotalPoints,
+        updatedAt: now,
+      })
+      .where(eq(schema.users.id, currentUser.id));
+
+    // 8. Log credit transaction to audit ledger
+    await db.insert(schema.creditTransactions).values({
+      id: `tx_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+      userId: currentUser.id,
+      amount: -APPROVAL_CREDIT_COST,
+      balanceAfter: newCreditBalance,
+      type: 'lead_approval',
+      referenceId: signalId,
+      description: `Approved lead: ${companyName} (-${APPROVAL_CREDIT_COST} credits)`,
+      createdAt: now,
+    });
+
+    return {
+      success: true,
+      action: 'approve',
+      signal: {
+        id: signalId,
+        status: 'approved',
+      },
+      user: {
+        id: currentUser.id,
+        creditBalance: newCreditBalance,
+        streakCount: newStreak,
+        totalPoints: newTotalPoints,
+      },
+      ghl: {
+        contactId: ghlContact.id,
+        synced: true,
+        mock: ghlContact.mock,
+      },
+      creditsDeducted: APPROVAL_CREDIT_COST,
+      pointsAwarded: pointsEarned,
+      message: 'Lead Pushed to CRM (-10 credits).',
+    };
+  } else {
+    // action === 'pass'
+    // 1. Update signal status to 'dismissed'
+    await db
+      .update(schema.signals)
+      .set({ status: 'dismissed', updatedAt: now })
+      .where(eq(schema.signals.id, signalId));
+    await recordQuerySignalOutcome(db, existingSignal.queryId, 'rejected');
+
+    // 2. Reset streak to 0, credits and points remain unchanged
+    await db
+      .update(schema.users)
+      .set({
+        streakCount: 0,
+        updatedAt: now,
+      })
+      .where(eq(schema.users.id, currentUser.id));
+
+    return {
+      success: true,
+      action: 'pass',
+      signal: {
+        id: signalId,
+        status: 'dismissed',
+      },
+      user: {
+        id: currentUser.id,
+        creditBalance: currentUser.creditBalance,
+        streakCount: 0,
+        totalPoints: currentUser.totalPoints,
+      },
+      message: 'Lead dismissed.',
+    };
+  }
+}
+
 signalsRouter.post('/:id/action', async (c) => {
   const signalId = c.req.param('id');
 
@@ -1785,259 +2124,18 @@ signalsRouter.post('/:id/action', async (c) => {
 
   try {
     const db = getDb(c.env.DB);
-
-    const existingSignal = await db.query.signals.findFirst({
-      where: eq(schema.signals.id, signalId),
-      with: {
-        contacts: true,
-        outreachDrafts: true,
-      },
+    const result = await triageSignalForUser(db, c.env, sessionUser, {
+      signalId,
+      action,
+      customSubject: body.customSubject,
+      customBody: body.customBody,
     });
 
-    if (!existingSignal || !ownsSignal(existingSignal, sessionUser.id)) {
-      return c.json({ success: false, error: `Signal "${signalId}" not found.` }, 404);
+    if (!result.success) {
+      const { status, ...payload } = result;
+      return c.json(payload, status as 400 | 402 | 404);
     }
-
-    const now = new Date().toISOString();
-    const currentUser = sessionUser;
-
-    if (action === 'approve') {
-      // 1. Verify user has active HighLevel connection (OAuth or Private Integration Token)
-      const creds = await resolveUserGhlCredentials(db, currentUser, c.env);
-      if (creds.authMethod === 'mock' || !creds.token || creds.token.length <= 10 || creds.token.includes('your_')) {
-        return c.json(
-          {
-            success: false,
-            crmNotConnected: true,
-            error: 'GoHighLevel CRM connection required. Please connect your HighLevel account or configure your private token in CRM Settings before approving leads.',
-            user: {
-              id: currentUser.id,
-              creditBalance: currentUser.creditBalance,
-              streakCount: currentUser.streakCount,
-              totalPoints: currentUser.totalPoints,
-            },
-          },
-          400
-        );
-      }
-
-      // 2. Verify user has enough credits
-      if (currentUser.creditBalance < APPROVAL_CREDIT_COST) {
-        return c.json(
-          {
-            success: false,
-            insufficientCredits: true,
-            error: `Insufficient credits. Minimum ${APPROVAL_CREDIT_COST} credits required per approved lead.`,
-            user: {
-              id: currentUser.id,
-              creditBalance: currentUser.creditBalance,
-              streakCount: currentUser.streakCount,
-              totalPoints: currentUser.totalPoints,
-            },
-          },
-          402
-        );
-      }
-
-      // 3. Prepare contact & draft information
-      const primaryContact = existingSignal.contacts?.[0];
-      const primaryDraft = existingSignal.outreachDrafts?.[0];
-
-      const contactName = (primaryContact?.name || '').trim();
-      const nameParts = contactName ? contactName.split(/\s+/) : [];
-      const firstName = nameParts[0] || '';
-      const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : '';
-      const email = primaryContact?.email || null;
-      const companyName = existingSignal.companyName;
-
-      // 4. Push to CRM (User's subaccount + OAuth or Private Integration Token)
-      const subaccountId = creds.locationId || currentUser.ghlSubaccountId || c.env?.GHL_LOCATION_ID || 'y3KLRBUZzf2t45o7rzp9';
-      const userGhlKey = creds.token;
-
-      const ghlContact = await upsertContact(
-        subaccountId,
-        {
-          firstName,
-          lastName,
-          email,
-          companyName,
-          sourceUrl: existingSignal.sourceUrl,
-          signalTitle: existingSignal.title,
-          tags: ['twinflow-signal', existingSignal.signalType],
-        },
-        userGhlKey
-      );
-
-      if (!ghlContact.success) {
-        return c.json(
-          {
-            success: false,
-            error: ghlContact.error || 'Failed to sync lead to CRM.',
-            user: {
-              id: currentUser.id,
-              creditBalance: currentUser.creditBalance,
-              streakCount: currentUser.streakCount,
-              totalPoints: currentUser.totalPoints,
-            },
-          },
-          400
-        );
-      }
-
-      // Format comprehensive intelligence note for GHL
-      let bulletsFormatted = '';
-      try {
-        const bullets = JSON.parse(existingSignal.summaryBullets) as string[];
-        bulletsFormatted = bullets.map((b, i) => `${i + 1}. ${b}`).join('\n');
-      } catch {
-        bulletsFormatted = existingSignal.summaryBullets;
-      }
-
-      const finalSubject = body.customSubject || primaryDraft?.subject || `Re: ${existingSignal.title}`;
-      const finalBody = body.customBody || primaryDraft?.body || '';
-
-      const noteContent = `🎯 TWINFLOW SIGNAL INTELLIGENCE
-Headline: ${existingSignal.title}
-Signal Type: ${existingSignal.signalType}
-Source: ${existingSignal.sourceUrl}
-
-KEY REASONS TO REACH OUT:
-${bulletsFormatted}
-
-----------------------------------------
-GENERATED OUTREACH PITCH:
-Subject: ${finalSubject}
-
-${finalBody}`;
-
-      await createNote(subaccountId, ghlContact.id, noteContent, userGhlKey);
-
-      // Optional: Place lead in configured GHL pipeline stage
-      if (c.env?.GHL_PIPELINE_ID && c.env?.GHL_STAGE_ID) {
-        await createOpportunity(
-          subaccountId,
-          ghlContact.id,
-          c.env.GHL_PIPELINE_ID,
-          c.env.GHL_STAGE_ID,
-          `${companyName} - Signal Lead`,
-          userGhlKey
-        );
-      }
-
-      // 4. Update contacts table with ghl_contact_id
-      if (primaryContact) {
-        await db
-          .update(schema.contacts)
-          .set({ ghlContactId: ghlContact.id, updatedAt: now })
-          .where(eq(schema.contacts.id, primaryContact.id));
-      }
-
-      // 5. Update signals.status to 'approved'
-      await db
-        .update(schema.signals)
-        .set({ status: 'approved', updatedAt: now })
-        .where(eq(schema.signals.id, signalId));
-      await recordQuerySignalOutcome(db, existingSignal.queryId, 'saved');
-
-      // 6. Update outreach_drafts.status to 'queued'
-      if (existingSignal.outreachDrafts && existingSignal.outreachDrafts.length > 0) {
-        const draftUpdates: Partial<typeof schema.outreachDrafts.$inferInsert> = {
-          status: 'queued',
-          updatedAt: now,
-        };
-        if (body.customSubject) draftUpdates.subject = body.customSubject;
-        if (body.customBody) draftUpdates.body = body.customBody;
-
-        await db
-          .update(schema.outreachDrafts)
-          .set(draftUpdates)
-          .where(eq(schema.outreachDrafts.signalId, signalId));
-      }
-
-      // 7. Debit 10 credits, increment streak (+1), add gamified points
-      const newCreditBalance = currentUser.creditBalance - APPROVAL_CREDIT_COST;
-      const newStreak = currentUser.streakCount + 1;
-      const pointsEarned = 50 + Math.floor(newStreak / 3) * 25; // Bonus multiplier for streaks
-      const newTotalPoints = currentUser.totalPoints + pointsEarned;
-
-      await db
-        .update(schema.users)
-        .set({
-          creditBalance: newCreditBalance,
-          streakCount: newStreak,
-          totalPoints: newTotalPoints,
-          updatedAt: now,
-        })
-        .where(eq(schema.users.id, currentUser.id));
-
-      // 8. Log credit transaction to audit ledger
-      await db.insert(schema.creditTransactions).values({
-        id: `tx_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-        userId: currentUser.id,
-        amount: -APPROVAL_CREDIT_COST,
-        balanceAfter: newCreditBalance,
-        type: 'lead_approval',
-        referenceId: signalId,
-        description: `Approved lead: ${companyName} (-${APPROVAL_CREDIT_COST} credits)`,
-        createdAt: now,
-      });
-
-      return c.json({
-        success: true,
-        action: 'approve',
-        signal: {
-          id: signalId,
-          status: 'approved',
-        },
-        user: {
-          id: currentUser.id,
-          creditBalance: newCreditBalance,
-          streakCount: newStreak,
-          totalPoints: newTotalPoints,
-        },
-        ghl: {
-          contactId: ghlContact.id,
-          synced: true,
-          mock: ghlContact.mock,
-        },
-        creditsDeducted: APPROVAL_CREDIT_COST,
-        pointsAwarded: pointsEarned,
-        message: 'Lead Pushed to CRM (-10 credits).',
-      });
-    } else {
-      // action === 'pass'
-      // 1. Update signal status to 'dismissed'
-      await db
-        .update(schema.signals)
-        .set({ status: 'dismissed', updatedAt: now })
-        .where(eq(schema.signals.id, signalId));
-      await recordQuerySignalOutcome(db, existingSignal.queryId, 'rejected');
-
-      // 2. Reset streak to 0, credits and points remain unchanged
-      await db
-        .update(schema.users)
-        .set({
-          streakCount: 0,
-          updatedAt: now,
-        })
-        .where(eq(schema.users.id, currentUser.id));
-
-      return c.json({
-        success: true,
-        action: 'pass',
-        signal: {
-          id: signalId,
-          status: 'dismissed',
-        },
-        user: {
-          id: currentUser.id,
-          creditBalance: currentUser.creditBalance,
-          streakCount: 0,
-          totalPoints: currentUser.totalPoints,
-        },
-        message: 'Lead dismissed.',
-      });
-    }
+    return c.json(result);
   } catch (error) {
     console.error(`Error processing action "${action}" on signal "${signalId}":`, error);
     return c.json(

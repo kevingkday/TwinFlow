@@ -986,6 +986,176 @@ contactsRouter.get('/organization/brief', async (c) => {
   }
 });
 
+export async function generateOrGetResearchBriefForUser(
+  db: ReturnType<typeof getDb>,
+  env: Bindings,
+  user: typeof schema.users.$inferSelect,
+  input: {
+    organizationName: string;
+    companyDomain?: string | null;
+    signalId?: string | null;
+    reuseExisting?: boolean;
+  }
+): Promise<
+  | { success: false; status: number; error: string; creditBalance?: number }
+  | {
+      success: true;
+      cached: boolean;
+      brief: ReturnType<typeof serializeBriefRow>;
+      creditBalance: number;
+      totalPoints: number;
+      creditsDeducted: number;
+    }
+> {
+  const organizationName = (input.organizationName || '').trim();
+  if (!organizationName) {
+    return { success: false, status: 400, error: 'organizationName is required.' };
+  }
+
+  if (input.reuseExisting) {
+    const existing = await db.query.researchBriefs.findFirst({
+      where: and(
+        eq(schema.researchBriefs.userId, user.id),
+        eq(schema.researchBriefs.organizationName, organizationName)
+      ),
+      orderBy: [desc(schema.researchBriefs.createdAt)],
+    });
+    if (existing) {
+      return {
+        success: true,
+        cached: true,
+        brief: serializeBriefRow(existing),
+        creditBalance: user.creditBalance,
+        totalPoints: user.totalPoints,
+        creditsDeducted: 0,
+      };
+    }
+  }
+
+  if (user.creditBalance < RESEARCH_BRIEF_CREDIT_COST) {
+    return {
+      success: false,
+      status: 402,
+      error: `Insufficient credits. ${RESEARCH_BRIEF_CREDIT_COST} credits required to generate a Research Brief.`,
+      creditBalance: user.creditBalance,
+    };
+  }
+
+  // Load the target signal (owned by this user) and infer companyDomain if not supplied
+  let targetSignal: typeof schema.signals.$inferSelect | undefined;
+  if (input.signalId) {
+    targetSignal = await db.query.signals.findFirst({
+      where: and(eq(schema.signals.id, input.signalId), eq(schema.signals.userId, user.id)),
+    });
+  }
+  if (!targetSignal) {
+    targetSignal = await db.query.signals.findFirst({
+      where: and(
+        eq(schema.signals.userId, user.id),
+        eq(schema.signals.companyName, organizationName)
+      ),
+      orderBy: [desc(schema.signals.updatedAt)],
+    });
+  }
+
+  let resolvedDomain = (input.companyDomain || '').trim() || null;
+  if (!resolvedDomain && targetSignal) {
+    const orgContact = await db.query.contacts.findFirst({
+      where: eq(schema.contacts.signalId, targetSignal.id),
+    });
+    if (orgContact?.companyDomain) {
+      resolvedDomain = orgContact.companyDomain;
+    }
+  }
+
+  const activeCampaign = user.activeCampaignId
+    ? await db.query.campaigns.findFirst({
+        where: and(eq(schema.campaigns.id, user.activeCampaignId), eq(schema.campaigns.userId, user.id)),
+      })
+    : undefined;
+
+  const generated = await generateVerifiedResearchBrief({
+    signal: targetSignal || null,
+    organizationName,
+    companyDomain: resolvedDomain,
+    sellerProfile: {
+      organization: activeCampaign?.legalBusinessName || user.organization || user.legalBusinessName,
+      companyDescription: activeCampaign?.companyDescription || user.companyDescription,
+      valueProp: activeCampaign?.valueProp || user.valueProp,
+      userMission: activeCampaign?.userMission || user.userMission,
+      servicesOffered: parseJsonStringArray(activeCampaign?.servicesOffered || user.servicesOffered),
+      productsOffered: parseJsonStringArray(activeCampaign?.productsOffered || user.productsOffered),
+      targetIndustries: parseJsonStringArray(activeCampaign?.targetIndustries || user.targetIndustries),
+      targetRoles: parseJsonStringArray(activeCampaign?.targetRoles || user.targetRoles),
+      userIntent: activeCampaign?.userIntent || user.userIntent,
+    },
+    env,
+  });
+
+  const now = new Date().toISOString();
+  const freshUser = await db.query.users.findFirst({
+    where: eq(schema.users.id, user.id),
+  });
+  const currentCredits = freshUser?.creditBalance ?? user.creditBalance;
+  if (currentCredits < RESEARCH_BRIEF_CREDIT_COST) {
+    return {
+      success: false,
+      status: 402,
+      error: `Insufficient credits. ${RESEARCH_BRIEF_CREDIT_COST} credits required to generate a Research Brief.`,
+      creditBalance: currentCredits,
+    };
+  }
+
+  const newBalance = currentCredits - RESEARCH_BRIEF_CREDIT_COST;
+  const newTotalPoints = (freshUser?.totalPoints ?? user.totalPoints) + RESEARCH_BRIEF_XP_AWARD;
+  const briefId = `rb_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
+
+  await db
+    .update(schema.users)
+    .set({
+      creditBalance: newBalance,
+      totalPoints: newTotalPoints,
+      updatedAt: now,
+    })
+    .where(eq(schema.users.id, user.id));
+
+  await db.insert(schema.creditTransactions).values({
+    id: `tx_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
+    userId: user.id,
+    amount: -RESEARCH_BRIEF_CREDIT_COST,
+    balanceAfter: newBalance,
+    type: 'research_brief',
+    referenceId: briefId,
+    description: `Generated verified Research Brief for ${organizationName} (+${RESEARCH_BRIEF_XP_AWARD} XP)`,
+    createdAt: now,
+  });
+
+  const briefRow: typeof schema.researchBriefs.$inferInsert = {
+    id: briefId,
+    userId: user.id,
+    organizationName,
+    companyDomain: resolvedDomain,
+    signalId: targetSignal?.id || null,
+    briefTitle: generated.briefTitle,
+    verifiedFacts: JSON.stringify(generated.verifiedFacts),
+    inferredOpportunities: JSON.stringify(generated.inferredOpportunities),
+    investigationQuestions: JSON.stringify(generated.investigationQuestions),
+    verificationLog: JSON.stringify(generated.verificationLog),
+    createdAt: now,
+  };
+
+  await db.insert(schema.researchBriefs).values(briefRow);
+
+  return {
+    success: true,
+    cached: false,
+    brief: serializeBriefRow(briefRow as typeof schema.researchBriefs.$inferSelect),
+    creditBalance: newBalance,
+    totalPoints: newTotalPoints,
+    creditsDeducted: RESEARCH_BRIEF_CREDIT_COST,
+  };
+}
+
 /**
  * POST /api/contacts/organization/brief
  * Credit-gated (10 credits) generator for an evidence-verified Research Brief (+15 XP).
@@ -1006,134 +1176,29 @@ contactsRouter.post('/organization/brief', async (c) => {
       signalId?: string | null;
     };
 
-    const organizationName = (body.organizationName || '').trim();
-    if (!organizationName) {
-      return c.json({ success: false, error: 'organizationName is required.' }, 400);
-    }
+    const result = await generateOrGetResearchBriefForUser(db, c.env, user, {
+      organizationName: body.organizationName || '',
+      companyDomain: body.companyDomain,
+      signalId: body.signalId,
+      reuseExisting: false,
+    });
 
-    if (user.creditBalance < RESEARCH_BRIEF_CREDIT_COST) {
+    if (!result.success) {
       return c.json(
         {
           success: false,
-          error: `Insufficient credits. ${RESEARCH_BRIEF_CREDIT_COST} credits required to generate a Research Brief.`,
-          creditBalance: user.creditBalance,
+          error: result.error,
+          ...(result.creditBalance !== undefined ? { creditBalance: result.creditBalance } : {}),
         },
-        402
+        result.status as 400 | 402
       );
     }
-
-    // Load the target signal (owned by this user) and infer companyDomain if not supplied
-    let targetSignal: typeof schema.signals.$inferSelect | undefined;
-    if (body.signalId) {
-      targetSignal = await db.query.signals.findFirst({
-        where: and(eq(schema.signals.id, body.signalId), eq(schema.signals.userId, user.id)),
-      });
-    }
-    if (!targetSignal) {
-      targetSignal = await db.query.signals.findFirst({
-        where: and(
-          eq(schema.signals.userId, user.id),
-          eq(schema.signals.companyName, organizationName)
-        ),
-        orderBy: [desc(schema.signals.updatedAt)],
-      });
-    }
-
-    let resolvedDomain = (body.companyDomain || '').trim() || null;
-    if (!resolvedDomain && targetSignal) {
-      const orgContact = await db.query.contacts.findFirst({
-        where: eq(schema.contacts.signalId, targetSignal.id),
-      });
-      if (orgContact?.companyDomain) {
-        resolvedDomain = orgContact.companyDomain;
-      }
-    }
-
-    const activeCampaign = user.activeCampaignId
-      ? await db.query.campaigns.findFirst({
-          where: and(eq(schema.campaigns.id, user.activeCampaignId), eq(schema.campaigns.userId, user.id)),
-        })
-      : undefined;
-
-    const generated = await generateVerifiedResearchBrief({
-      signal: targetSignal || null,
-      organizationName,
-      companyDomain: resolvedDomain,
-      sellerProfile: {
-        organization: activeCampaign?.legalBusinessName || user.organization || user.legalBusinessName,
-        companyDescription: activeCampaign?.companyDescription || user.companyDescription,
-        valueProp: activeCampaign?.valueProp || user.valueProp,
-        userMission: activeCampaign?.userMission || user.userMission,
-        servicesOffered: parseJsonStringArray(activeCampaign?.servicesOffered || user.servicesOffered),
-        productsOffered: parseJsonStringArray(activeCampaign?.productsOffered || user.productsOffered),
-        targetIndustries: parseJsonStringArray(activeCampaign?.targetIndustries || user.targetIndustries),
-        targetRoles: parseJsonStringArray(activeCampaign?.targetRoles || user.targetRoles),
-        userIntent: activeCampaign?.userIntent || user.userIntent,
-      },
-      env: c.env,
-    });
-
-    const now = new Date().toISOString();
-    const freshUser = await db.query.users.findFirst({
-      where: eq(schema.users.id, user.id),
-    });
-    const currentCredits = freshUser?.creditBalance ?? user.creditBalance;
-    if (currentCredits < RESEARCH_BRIEF_CREDIT_COST) {
-      return c.json(
-        {
-          success: false,
-          error: `Insufficient credits. ${RESEARCH_BRIEF_CREDIT_COST} credits required to generate a Research Brief.`,
-          creditBalance: currentCredits,
-        },
-        402
-      );
-    }
-
-    const newBalance = currentCredits - RESEARCH_BRIEF_CREDIT_COST;
-    const newTotalPoints = (freshUser?.totalPoints ?? user.totalPoints) + RESEARCH_BRIEF_XP_AWARD;
-    const briefId = `rb_${Date.now()}_${Math.random().toString(36).substring(2, 8)}`;
-
-    await db
-      .update(schema.users)
-      .set({
-        creditBalance: newBalance,
-        totalPoints: newTotalPoints,
-        updatedAt: now,
-      })
-      .where(eq(schema.users.id, user.id));
-
-    await db.insert(schema.creditTransactions).values({
-      id: `tx_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
-      userId: user.id,
-      amount: -RESEARCH_BRIEF_CREDIT_COST,
-      balanceAfter: newBalance,
-      type: 'research_brief',
-      referenceId: briefId,
-      description: `Generated verified Research Brief for ${organizationName} (+${RESEARCH_BRIEF_XP_AWARD} XP)`,
-      createdAt: now,
-    });
-
-    const briefRow: typeof schema.researchBriefs.$inferInsert = {
-      id: briefId,
-      userId: user.id,
-      organizationName,
-      companyDomain: resolvedDomain,
-      signalId: targetSignal?.id || null,
-      briefTitle: generated.briefTitle,
-      verifiedFacts: JSON.stringify(generated.verifiedFacts),
-      inferredOpportunities: JSON.stringify(generated.inferredOpportunities),
-      investigationQuestions: JSON.stringify(generated.investigationQuestions),
-      verificationLog: JSON.stringify(generated.verificationLog),
-      createdAt: now,
-    };
-
-    await db.insert(schema.researchBriefs).values(briefRow);
 
     return c.json({
       success: true,
-      brief: serializeBriefRow(briefRow as typeof schema.researchBriefs.$inferSelect),
-      creditBalance: newBalance,
-      totalPoints: newTotalPoints,
+      brief: result.brief,
+      creditBalance: result.creditBalance,
+      totalPoints: result.totalPoints,
     });
   } catch (err: any) {
     console.error('Error in POST /api/contacts/organization/brief:', err);

@@ -17,6 +17,8 @@ import { contactsRouter } from './routes/contacts';
 import { stripeRouter } from './routes/stripe';
 import { ghlOAuthRouter } from './routes/ghlOAuth';
 import { gmailOAuthRouter } from './routes/gmailOAuth';
+import { mcpRouter } from './routes/mcp';
+import { mcpOAuthDiscoveryRouter, mcpOAuthRouter } from './routes/mcpOAuth';
 
 const app = new Hono<{ Bindings: Bindings }>();
 
@@ -27,7 +29,16 @@ app.use(
   cors({
     origin: (origin) => resolveAllowedOrigin(origin),
     allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowHeaders: ['Content-Type', 'Authorization', 'x-session-token', 'Stripe-Signature'],
+    allowHeaders: [
+      'Content-Type',
+      'Authorization',
+      'x-session-token',
+      'x-api-key',
+      'mcp-session-id',
+      'mcp-protocol-version',
+      'last-event-id',
+      'Stripe-Signature',
+    ],
     credentials: true,
     maxAge: 600,
   })
@@ -68,6 +79,13 @@ app.route('/api/admin', adminRouter);
 
 // Stripe webhooks. Signature is required; the handler does not mint credits.
 app.route('/api/stripe', stripeRouter);
+
+// Remote MCP (Model Context Protocol) Streamable HTTP endpoint (stateless)
+app.route('/mcp', mcpRouter);
+
+// OAuth 2.1 Discovery & Authorization Server for one-click in-chatbot MCP sign-in
+app.route('/.well-known', mcpOAuthDiscoveryRouter);
+app.route('/oauth', mcpOAuthRouter);
 
 // Fallback to client-side static assets / SPA frontend
 app.get('*', async (c) => {

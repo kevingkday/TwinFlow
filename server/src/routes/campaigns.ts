@@ -38,20 +38,12 @@ async function ensureDefaultCampaign(
   return existing;
 }
 
-// GET /api/campaigns - List all campaigns for the current user
-campaignsRouter.get('/', async (c) => {
-  if (!c.env?.DB) {
-    return c.json({ success: false, error: 'Database unavailable' }, 500);
-  }
-  const db = getDb(c.env.DB);
-  const user = await getSessionUser(c);
-
-  if (!user) {
-    return c.json({ success: false, error: 'Unauthorized' }, 401);
-  }
-
+export async function listUserCampaigns(
+  db: ReturnType<typeof getDb>,
+  user: typeof schema.users.$inferSelect
+) {
   // Ensure user has at least one default campaign
-  const userCampaigns = await ensureDefaultCampaign(db, user);
+  await ensureDefaultCampaign(db, user);
 
   // Fetch all active campaigns ordered by creation date
   const allCampaigns = await db.query.campaigns.findMany({
@@ -62,7 +54,7 @@ campaignsRouter.get('/', async (c) => {
     orderBy: [desc(schema.campaigns.createdAt)],
   });
 
-  const activeId = user.activeCampaignId || allCampaigns[0]?.id;
+  const activeId = user.activeCampaignId || allCampaigns[0]?.id || null;
 
   // Format campaigns with lead count
   const formatted = await Promise.all(
@@ -113,10 +105,30 @@ campaignsRouter.get('/', async (c) => {
     })
   );
 
-  return c.json({
-    success: true,
+  return {
     activeCampaignId: activeId,
     campaigns: formatted,
+  };
+}
+
+// GET /api/campaigns - List all campaigns for the current user
+campaignsRouter.get('/', async (c) => {
+  if (!c.env?.DB) {
+    return c.json({ success: false, error: 'Database unavailable' }, 500);
+  }
+  const db = getDb(c.env.DB);
+  const user = await getSessionUser(c);
+
+  if (!user) {
+    return c.json({ success: false, error: 'Unauthorized' }, 401);
+  }
+
+  const { activeCampaignId, campaigns } = await listUserCampaigns(db, user);
+
+  return c.json({
+    success: true,
+    activeCampaignId,
+    campaigns,
   });
 });
 
@@ -400,19 +412,22 @@ campaignsRouter.post('/', async (c) => {
   });
 });
 
-// POST /api/campaigns/:id/activate - Switch active campaign
-campaignsRouter.post('/:id/activate', async (c) => {
-  if (!c.env?.DB) {
-    return c.json({ success: false, error: 'Database unavailable' }, 500);
-  }
-  const db = getDb(c.env.DB);
-  const user = await getSessionUser(c);
-
-  if (!user) {
-    return c.json({ success: false, error: 'Unauthorized' }, 401);
-  }
-
-  const campaignId = c.req.param('id');
+export async function activateCampaignForUser(
+  db: ReturnType<typeof getDb>,
+  env: Bindings,
+  user: typeof schema.users.$inferSelect,
+  campaignId: string
+): Promise<
+  | { success: false; status: number; error: string }
+  | {
+      success: true;
+      activeCampaignId: string;
+      campaignName: string;
+      updatedUserRow: typeof schema.users.$inferSelect;
+      user: Awaited<ReturnType<typeof getUserProfileData>>;
+      message: string;
+    }
+> {
   const campaign = await db.query.campaigns.findFirst({
     where: and(
       eq(schema.campaigns.id, campaignId),
@@ -422,7 +437,7 @@ campaignsRouter.post('/:id/activate', async (c) => {
   });
 
   if (!campaign) {
-    return c.json({ success: false, error: 'Campaign not found' }, 404);
+    return { success: false, status: 404, error: 'Campaign not found' };
   }
 
   await db
@@ -454,11 +469,39 @@ campaignsRouter.post('/:id/activate', async (c) => {
 
   const freshUser = (await db.query.users.findFirst({ where: eq(schema.users.id, user.id) })) || user;
 
-  return c.json({
+  return {
     success: true,
     activeCampaignId: campaignId,
-    user: await getUserProfileData(db, freshUser, c.env),
+    campaignName: campaign.name,
+    updatedUserRow: freshUser,
+    user: await getUserProfileData(db, freshUser, env),
     message: `Switched active campaign to ${campaign.name}`,
+  };
+}
+
+// POST /api/campaigns/:id/activate - Switch active campaign
+campaignsRouter.post('/:id/activate', async (c) => {
+  if (!c.env?.DB) {
+    return c.json({ success: false, error: 'Database unavailable' }, 500);
+  }
+  const db = getDb(c.env.DB);
+  const user = await getSessionUser(c);
+
+  if (!user) {
+    return c.json({ success: false, error: 'Unauthorized' }, 401);
+  }
+
+  const campaignId = c.req.param('id');
+  const result = await activateCampaignForUser(db, c.env, user, campaignId);
+  if (!result.success) {
+    return c.json({ success: false, error: result.error }, result.status as 404);
+  }
+
+  return c.json({
+    success: true,
+    activeCampaignId: result.activeCampaignId,
+    user: result.user,
+    message: result.message,
   });
 });
 
