@@ -1,5 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" role="img" aria-label="TwinFlow">
   <rect width="32" height="32" rx="8" fill="#2563EB"/>
-  <path d="M5.5 21.5c2.4-7.2 4.2-7.2 6.6 0s4.2 7.2 6.6 0 4.2-7.2 6.6 0" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round"/>
-  <circle cx="24.2" cy="9.2" r="2.3" fill="#F8FAFC"/>
+  <g transform="translate(5.5 5.5) scale(0.875)">
+    <path d="M15.914 4a1.5 1.5 0 00-2.474-1.561l-9 9A1.5 1.5 0 005.5 14h4.002a.5.5 0 01.471.666L8.086 20a1.5 1.5 0 002.475 1.56l9-9A1.5 1.5 0 0018.5 10h-3.997a.5.5 0 01-.472-.667z" fill="none" stroke="#FFFFFF" stroke-width="2.15" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
 </svg>
