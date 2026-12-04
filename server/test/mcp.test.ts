@@ -546,4 +546,105 @@ describe('TwinFlow Remote MCP Server (/mcp)', () => {
     );
     expect(replayRes.status).toBe(400);
   });
+
+  it('files quick_add_prospect into dedicated Manual Leads campaign by default and supports explicit campaignId override', async () => {
+    const { env } = seedMcpFixtures();
+    const authHeaders = { Authorization: 'Bearer tf_alice_secret_token_001' };
+
+    // 1. Add prospect WITHOUT campaignId -> lands in dedicated "Manual Leads" campaign
+    const defaultAddReq = mcpPost(
+      {
+        jsonrpc: '2.0',
+        id: 20,
+        method: 'tools/call',
+        params: {
+          name: 'quick_add_prospect',
+          arguments: {
+            title: 'Harbor BioTech raises $18M Series A',
+            text: 'Harbor BioTech announced an $18M Series A funding round led by CEO Elena Park to expand its Vancouver lab.',
+          },
+        },
+      },
+      authHeaders
+    );
+    const defaultAddRes = await app.request(defaultAddReq.path, defaultAddReq.init, env);
+    expect(defaultAddRes.status).toBe(200);
+    const defaultAddRpc = (await defaultAddRes.json()) as {
+      result?: { content: Array<{ text: string }>; isError?: boolean };
+    };
+    expect(defaultAddRpc.result?.isError).toBeFalsy();
+    const defaultAddData = JSON.parse(defaultAddRpc.result?.content?.[0]?.text || '{}') as {
+      success: boolean;
+      campaignId: string;
+      campaignName: string;
+      signalId: string;
+    };
+    expect(defaultAddData.success).toBe(true);
+    expect(defaultAddData.campaignName).toBe('Manual Leads');
+    expect(defaultAddData.campaignId).toBe('cmp_manual_user_a');
+
+    // Active campaign deck (camp_a) remains unpolluted (still only 1 lead: Cascade Logistics)
+    const activeDeckReq = mcpPost(
+      {
+        jsonrpc: '2.0',
+        id: 21,
+        method: 'tools/call',
+        params: { name: 'get_lead_deck', arguments: { limit: 10 } },
+      },
+      authHeaders
+    );
+    const activeDeckRes = await app.request(activeDeckReq.path, activeDeckReq.init, env);
+    const activeDeckJson = JSON.parse(
+      ((await activeDeckRes.json()) as { result?: { content: Array<{ text: string }> } }).result?.content?.[0]?.text || '{}'
+    ) as { count: number; signals: Array<{ id: string }> };
+    expect(activeDeckJson.count).toBe(1);
+    expect(activeDeckJson.signals[0].id).toBe('sig_a_queued');
+
+    // Inspecting the Manual Leads campaign deck shows the newly added prospect
+    const manualDeckReq = mcpPost(
+      {
+        jsonrpc: '2.0',
+        id: 22,
+        method: 'tools/call',
+        params: {
+          name: 'get_lead_deck',
+          arguments: { limit: 10, campaignId: defaultAddData.campaignId },
+        },
+      },
+      authHeaders
+    );
+    const manualDeckRes = await app.request(manualDeckReq.path, manualDeckReq.init, env);
+    const manualDeckJson = JSON.parse(
+      ((await manualDeckRes.json()) as { result?: { content: Array<{ text: string }> } }).result?.content?.[0]?.text || '{}'
+    ) as { count: number; campaignId: string; signals: Array<{ id: string }> };
+    expect(manualDeckJson.count).toBe(1);
+    expect(manualDeckJson.campaignId).toBe('cmp_manual_user_a');
+    expect(manualDeckJson.signals[0].id).toBe(defaultAddData.signalId);
+
+    // 2. Add prospect WITH explicit campaignId: 'camp_a' -> lands directly in camp_a
+    const explicitAddReq = mcpPost(
+      {
+        jsonrpc: '2.0',
+        id: 23,
+        method: 'tools/call',
+        params: {
+          name: 'quick_add_prospect',
+          arguments: {
+            title: 'Pacific Cold Storage constructs new Tacoma roofed depot',
+            text: 'Pacific Cold Storage is building a 90,000 sq ft refrigerated warehouse in Tacoma.',
+            campaignId: 'camp_a',
+          },
+        },
+      },
+      authHeaders
+    );
+    const explicitAddRes = await app.request(explicitAddReq.path, explicitAddReq.init, env);
+    expect(explicitAddRes.status).toBe(200);
+    const explicitAddData = JSON.parse(
+      ((await explicitAddRes.json()) as { result?: { content: Array<{ text: string }> } }).result?.content?.[0]?.text || '{}'
+    ) as { success: boolean; campaignId: string; campaignName: string };
+    expect(explicitAddData.success).toBe(true);
+    expect(explicitAddData.campaignId).toBe('camp_a');
+    expect(explicitAddData.campaignName).toBe('PNW Commercial Roofing');
+  });
 });

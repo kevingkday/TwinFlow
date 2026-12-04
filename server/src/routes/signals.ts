@@ -2882,6 +2882,70 @@ async function enrichManualProspectItem(
   }
 }
 
+export const MANUAL_LEADS_CAMPAIGN_NAME = 'Manual Leads';
+
+/**
+ * Lazily returns (or creates) the user's dedicated "Manual Leads" campaign
+ * so ad-hoc manually submitted articles never pollute automated scout campaigns
+ * unless the user explicitly selects a target campaign.
+ */
+export async function ensureManualLeadsCampaign(
+  db: ReturnType<typeof getDb>,
+  user: typeof schema.users.$inferSelect
+): Promise<typeof schema.campaigns.$inferSelect> {
+  const deterministicId = `cmp_manual_${user.id}`;
+  const existing = await db.query.campaigns.findFirst({
+    where: and(
+      eq(schema.campaigns.userId, user.id),
+      eq(schema.campaigns.status, 'active'),
+      eq(schema.campaigns.id, deterministicId)
+    ),
+  });
+  if (existing) return existing;
+
+  const byName = await db.query.campaigns.findFirst({
+    where: and(
+      eq(schema.campaigns.userId, user.id),
+      eq(schema.campaigns.status, 'active'),
+      eq(schema.campaigns.name, MANUAL_LEADS_CAMPAIGN_NAME)
+    ),
+  });
+  if (byName) return byName;
+
+  const now = new Date().toISOString();
+  const manualCampaign: typeof schema.campaigns.$inferInsert = {
+    id: deterministicId,
+    userId: user.id,
+    name: MANUAL_LEADS_CAMPAIGN_NAME,
+    organization: user.organization || null,
+    website: user.website || null,
+    targetLocation: user.targetLocation || null,
+    userIntent: user.userIntent || 'sales_client_acquisition',
+    userMission: user.userMission || null,
+    companyDescription: user.companyDescription || null,
+    servicesOffered: user.servicesOffered || '[]',
+    productsOffered: user.productsOffered || '[]',
+    targetIndustries: user.targetIndustries || '[]',
+    targetTriggers: user.targetTriggers || '[]',
+    targetRoles: user.targetRoles || '[]',
+    valueProp: user.valueProp || null,
+    icpQuery: user.icpQuery || null,
+    buyerIndustries: user.buyerIndustries || '[]',
+    buyerRoles: user.buyerRoles || '[]',
+    buyerCompanySize: user.buyerCompanySize || 'any',
+    serviceArea: user.serviceArea || 'local',
+    allowNationalSearch: user.allowNationalSearch ?? false,
+    customerModel: user.customerModel || null,
+    isDefault: false,
+    status: 'active',
+    createdAt: now,
+    updatedAt: now,
+  };
+
+  await db.insert(schema.campaigns).values(manualCampaign);
+  return manualCampaign as typeof schema.campaigns.$inferSelect;
+}
+
 export async function ingestManualArticleForUser(
   db: ReturnType<typeof getDb>,
   env: Bindings,
@@ -2894,6 +2958,8 @@ export async function ingestManualArticleForUser(
   jobId?: string;
   totalCount?: number;
   signalId?: string;
+  campaignId?: string | null;
+  campaignName?: string | null;
   companyName?: string;
   title?: string;
   fitScore?: number;
@@ -2934,13 +3000,14 @@ export async function ingestManualArticleForUser(
     }
   }
 
-  const targetCampaignId = input.campaignId || user.activeCampaignId || null;
-  const activeCampaign = targetCampaignId
+  const explicitCampaignId = (input.campaignId || '').trim();
+  const matchedExplicitCampaign = explicitCampaignId
     ? await db.query.campaigns.findFirst({
-        where: and(eq(schema.campaigns.id, targetCampaignId), eq(schema.campaigns.userId, user.id)),
+        where: and(eq(schema.campaigns.id, explicitCampaignId), eq(schema.campaigns.userId, user.id)),
       })
     : null;
-  const target = activeCampaign || user;
+  const activeCampaign = matchedExplicitCampaign || (await ensureManualLeadsCampaign(db, user));
+  const target = matchedExplicitCampaign || user;
 
   const asList = (value?: string | null): string[] => {
     if (!value) return [];
@@ -3108,6 +3175,8 @@ export async function ingestManualArticleForUser(
         jobId,
         totalCount: multiItems.length,
         signalId: multiItems[0].signalId,
+        campaignId: activeCampaign?.id || null,
+        campaignName: activeCampaign?.name || null,
         companyName: multiItems[0].companyName,
         title: articleTitle,
         fitScore: 100,
@@ -3119,10 +3188,12 @@ export async function ingestManualArticleForUser(
       success: true,
       totalCount: multiItems.length,
       signalId: multiItems[0].signalId,
+      campaignId: activeCampaign?.id || null,
+      campaignName: activeCampaign?.name || null,
       companyName: multiItems[0].companyName,
       title: articleTitle,
       fitScore: 100,
-      message: `Added ${multiItems.length} prospects with contacts and drafts!`,
+      message: `Added ${multiItems.length} prospects to "${activeCampaign?.name || MANUAL_LEADS_CAMPAIGN_NAME}" with contacts and drafts!`,
     };
   }
 
@@ -3248,10 +3319,12 @@ export async function ingestManualArticleForUser(
     success: true,
     totalCount: 1,
     signalId,
+    campaignId: activeCampaign?.id || null,
+    campaignName: activeCampaign?.name || null,
     companyName,
     title: articleTitle,
     fitScore: 100,
-    message: `Added "${companyName}" to your Lead Deck.`,
+    message: `Added "${companyName}" to "${activeCampaign?.name || MANUAL_LEADS_CAMPAIGN_NAME}".`,
   };
 }
 

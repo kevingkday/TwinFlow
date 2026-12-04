@@ -377,7 +377,7 @@ function createTwinFlowMcpServer(
     {
       title: 'Get Lead Deck',
       description:
-        "Returns queued prospect signals in the authenticated user's active campaign Lead Deck, including company info, fit score, article summary, primary decision-maker contact details, and current outreach draft.",
+        "Returns queued prospect signals in the authenticated user's Lead Deck (defaults to the active campaign, or pass campaignId to inspect a specific campaign such as 'Manual Leads'). Includes company info, fit score, article summary, primary decision-maker contact details, and current outreach draft.",
       inputSchema: {
         limit: z
           .number()
@@ -387,6 +387,10 @@ function createTwinFlowMcpServer(
           .optional()
           .default(10)
           .describe('Maximum number of queued signals to return (default 10, max 25)'),
+        campaignId: z
+          .string()
+          .optional()
+          .describe('Optional campaign ID to inspect instead of the active campaign (e.g. the Manual Leads campaign ID)'),
       },
       annotations: {
         readOnlyHint: true,
@@ -398,8 +402,9 @@ function createTwinFlowMcpServer(
       const freshUser =
         (await db.query.users.findFirst({ where: eq(schema.users.id, user.id) })) || user;
       const limit = Math.max(1, Math.min(args.limit ?? 10, 25));
+      const targetCampaignId = args.campaignId?.trim() || freshUser.activeCampaignId;
       const deck = await getQueuedLeadDeckForUser(db, freshUser, {
-        campaignId: freshUser.activeCampaignId,
+        campaignId: targetCampaignId,
         limit,
       });
 
@@ -431,6 +436,7 @@ function createTwinFlowMcpServer(
         count: leads.length,
         approvedCount: deck.approvedCount,
         creditBalance: freshUser.creditBalance,
+        campaignId: targetCampaignId || null,
         activeCampaignId: freshUser.activeCampaignId || null,
         signals: leads,
       });
@@ -443,11 +449,15 @@ function createTwinFlowMcpServer(
     {
       title: 'Quick Add Prospect',
       description:
-        'Ingests a manual article URL or pasted text into TwinFlow. Crawls, enriches decision-makers, scores the lead (100), generates a 2-sentence outreach draft, and queues the prospect(s) in the Lead Deck (including multi-company extraction jobs when applicable). Requires at least url or text.',
+        "Ingests a manual article URL or pasted text into TwinFlow. Crawls, enriches decision-makers, scores the lead (100), generates a 2-sentence outreach draft, and queues the prospect(s). By default, files the lead into the user's dedicated 'Manual Leads' campaign so automated scout campaigns stay clean—do NOT ask the user which campaign to pick unless they mention one. Pass campaignId only if the user explicitly names a target campaign or the article clearly belongs to a specific campaign.",
       inputSchema: {
         url: z.string().url().optional().describe('Public article or news URL to crawl and ingest'),
         text: z.string().optional().describe('Raw article text, press release, or notes to ingest'),
         title: z.string().optional().describe('Optional headline or title for the prospect article'),
+        campaignId: z
+          .string()
+          .optional()
+          .describe("Optional campaign ID to attach this lead to. Omit to automatically file into the dedicated 'Manual Leads' campaign."),
       },
       annotations: {
         readOnlyHint: false,
@@ -458,6 +468,7 @@ function createTwinFlowMcpServer(
       const url = args.url?.trim();
       const text = args.text?.trim();
       const title = args.title?.trim();
+      const campaignId = args.campaignId?.trim() || undefined;
 
       if (!url && !text) {
         return toolJson(
@@ -473,6 +484,7 @@ function createTwinFlowMcpServer(
         url,
         text,
         title,
+        campaignId,
         sourceLabel: 'MCP Quick Add',
       });
 
