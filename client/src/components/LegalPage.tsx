@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 
 type LegalKind = 'privacy' | 'terms';
 
@@ -15,6 +15,16 @@ function Section({ title, children }: { title: string; children: React.ReactNode
 
 export const LegalPage: React.FC<{ page: LegalKind }> = ({ page }) => {
   const isPrivacy = page === 'privacy';
+
+  useEffect(() => {
+    const title = isPrivacy ? 'Privacy Policy | TwinFlow' : 'Terms of Use | TwinFlow';
+    const canonicalUrl = isPrivacy ? 'https://twinflow.co/privacy' : 'https://twinflow.co/terms';
+    document.title = title;
+    const link = document.querySelector<HTMLLinkElement>('link[rel="canonical"]');
+    if (link) {
+      link.href = canonicalUrl;
+    }
+  }, [isPrivacy]);
 
   return (
     <div className="min-h-screen bg-slate-50 text-slate-900">

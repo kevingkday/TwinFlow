@@ -22,6 +22,16 @@ import { mcpOAuthDiscoveryRouter, mcpOAuthRouter } from './routes/mcpOAuth';
 
 const app = new Hono<{ Bindings: Bindings }>();
 
+// Redirect www.twinflow.co to apex twinflow.co (301) to prevent duplicate-host indexing
+app.use('*', async (c, next) => {
+  const url = new URL(c.req.url);
+  if (url.hostname === 'www.twinflow.co') {
+    url.hostname = 'twinflow.co';
+    return c.redirect(url.toString(), 301);
+  }
+  await next();
+});
+
 // Global middlewares
 app.use('*', logger());
 app.use(
@@ -87,10 +97,53 @@ app.route('/mcp', mcpRouter);
 app.route('/.well-known', mcpOAuthDiscoveryRouter);
 app.route('/oauth', mcpOAuthRouter);
 
+const SPA_PAGE_META: Record<string, { title: string; canonical: string }> = {
+  '/privacy': {
+    title: 'Privacy Policy | TwinFlow',
+    canonical: 'https://twinflow.co/privacy',
+  },
+  '/terms': {
+    title: 'Terms of Use | TwinFlow',
+    canonical: 'https://twinflow.co/terms',
+  },
+};
+
+function rewriteSpaHtml(html: string, pathname: string): string {
+  const normalized = pathname.replace(/\/+$/, '') || '/';
+  const meta = SPA_PAGE_META[normalized];
+  if (!meta) return html;
+  return html
+    .replace(/<title>[^<]*<\/title>/i, `<title>${meta.title}</title>`)
+    .replace(
+      /<link\s+rel=["']canonical["']\s+href=["'][^"']*["']\s*\/?>/i,
+      `<link rel="canonical" href="${meta.canonical}" />`
+    )
+    .replace(
+      /<meta\s+property=["']og:url["']\s+content=["'][^"']*["']\s*\/?>/i,
+      `<meta property="og:url" content="${meta.canonical}" />`
+    );
+}
+
 // Fallback to client-side static assets / SPA frontend
 app.get('*', async (c) => {
   if (c.env.ASSETS) {
-    return c.env.ASSETS.fetch(c.req.raw);
+    const res = await c.env.ASSETS.fetch(c.req.raw);
+    const pathname = new URL(c.req.url).pathname;
+    const isFileRequest = /\.[a-z0-9]+$/i.test(pathname);
+    if (res.status !== 404 || pathname.startsWith('/api/') || isFileRequest) {
+      return res;
+    }
+
+    const indexUrl = new URL('/index.html', c.req.url);
+    const indexRes = await c.env.ASSETS.fetch(new Request(indexUrl.toString(), { method: 'GET' }));
+    if (!indexRes.ok) {
+      return indexRes;
+    }
+
+    const html = rewriteSpaHtml(await indexRes.text(), pathname);
+    const headers = new Headers(indexRes.headers);
+    headers.set('Content-Type', 'text/html; charset=utf-8');
+    return new Response(html, { status: 200, headers });
   }
   return c.json({
     app: 'TwinFlow Worker API',
