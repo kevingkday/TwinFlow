@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import confetti from 'canvas-confetti';
 import { INITIAL_LEADS } from './data/mockLeads';
 import type {
@@ -153,6 +153,9 @@ export const App: React.FC = () => {
   const [serverOnline, setServerOnline] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
   const [isScouting, setIsScouting] = useState(false);
+  const [isEnrichingMissing, setIsEnrichingMissing] = useState(false);
+  const activePollJobRef = useRef<string | null>(null);
+  const [pendingEnrichmentJob, setPendingEnrichmentJob] = useState<{ id: string; message: string } | null>(null);
   const [scoutToast, setScoutToast] = useState<{
     message: string;
     type: 'success' | 'info' | 'error';
@@ -380,6 +383,12 @@ export const App: React.FC = () => {
             }));
           }
         }
+        if (data.activeEnrichmentJob?.id && activePollJobRef.current !== data.activeEnrichmentJob.id) {
+          setPendingEnrichmentJob({
+            id: data.activeEnrichmentJob.id,
+            message: data.activeEnrichmentJob.message || 'Discovering contacts & emails...',
+          });
+        }
       } else {
         setServerOnline(true);
       }
@@ -429,29 +438,86 @@ export const App: React.FC = () => {
   };
 
   const pollManualMultiJob = useCallback(async (jobId: string, initialMsg: string) => {
+    if (activePollJobRef.current === jobId) return;
+    activePollJobRef.current = jobId;
+    setIsEnrichingMissing(true);
     setScoutToast({ message: initialMsg, type: 'info' });
-    for (let attempt = 0; attempt < 60; attempt += 1) {
-      await new Promise((r) => setTimeout(r, 1200));
-      const statusRes = await authFetch(`/api/signals/ingest/status/${jobId}`);
-      if (!statusRes.ok) break;
-      const statusData = await statusRes.json();
-      const job = statusData?.job;
-      if (!job) break;
-      if (job.status === 'completed') {
-        await fetchDeck();
-        setScoutToast({ message: job.message || 'All prospects added with contacts!', type: 'success' });
-        return;
+    let consecutiveErrors = 0;
+    try {
+      for (let attempt = 0; attempt < 90; attempt += 1) {
+        await new Promise((r) => setTimeout(r, 1200));
+        const statusRes = await authFetch(`/api/signals/ingest/status/${jobId}`);
+        if (!statusRes.ok) {
+          consecutiveErrors += 1;
+          if (consecutiveErrors >= 3) break;
+          continue;
+        }
+        consecutiveErrors = 0;
+        const statusData = await statusRes.json();
+        const job = statusData?.job;
+        if (!job) break;
+        if (job.status === 'completed') {
+          await fetchDeck();
+          setScoutToast({ message: job.message || 'All prospects enriched with contacts!', type: 'success' });
+          return;
+        }
+        if (job.status === 'failed') {
+          setScoutToast({ message: job.error || 'Contact enrichment failed.', type: 'error' });
+          return;
+        }
+        if (job.message) {
+          setScoutToast({ message: job.message, type: 'info' });
+        }
+        if (attempt > 0 && attempt % 3 === 0) {
+          await fetchDeck();
+        }
       }
-      if (job.status === 'failed') {
-        setScoutToast({ message: job.error || 'Contact enrichment failed.', type: 'error' });
-        return;
+      await fetchDeck();
+    } finally {
+      if (activePollJobRef.current === jobId) {
+        activePollJobRef.current = null;
       }
-      if (job.message) {
-        setScoutToast({ message: job.message, type: 'info' });
-      }
+      setIsEnrichingMissing(false);
     }
-    await fetchDeck();
   }, [fetchDeck]);
+
+  useEffect(() => {
+    if (!pendingEnrichmentJob) return;
+    const job = pendingEnrichmentJob;
+    setPendingEnrichmentJob(null);
+    void pollManualMultiJob(job.id, job.message);
+  }, [pendingEnrichmentJob, pollManualMultiJob]);
+
+  const handleEnrichMissingContacts = useCallback(async () => {
+    if (isEnrichingMissing) return;
+    setIsEnrichingMissing(true);
+    setScoutToast({ message: 'Starting contact & email discovery for queued leads...', type: 'info' });
+    try {
+      const res = await authFetch('/api/signals/enrich-missing', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ campaignId: activeCampaignId || undefined }),
+      });
+      const data = await res.json();
+      if (!res.ok || !data?.success) {
+        setScoutToast({ message: data?.message || data?.error || 'Could not start contact discovery.', type: 'error' });
+        setIsEnrichingMissing(false);
+        return;
+      }
+      await fetchDeck();
+      if (data.async && data.jobId) {
+        setIsEnrichingMissing(false);
+        void pollManualMultiJob(data.jobId, data.message || 'Discovering contacts & emails...');
+      } else {
+        setScoutToast({ message: data.message || 'Contact discovery complete.', type: 'success' });
+        setIsEnrichingMissing(false);
+      }
+    } catch (err) {
+      console.error('Error enriching missing contacts:', err);
+      setScoutToast({ message: 'Contact discovery failed. Please try again.', type: 'error' });
+      setIsEnrichingMissing(false);
+    }
+  }, [activeCampaignId, fetchDeck, isEnrichingMissing, pollManualMultiJob]);
 
   // Handle PWA Web Share Target (?share=1&url=...&title=...&text=...) and Bookmarklet (?addUrl=...)
   useEffect(() => {
@@ -1371,6 +1437,8 @@ export const App: React.FC = () => {
 
                   <DeckQueueList
                     leads={leads}
+                    onEnrichMissing={userProfile ? handleEnrichMissingContacts : undefined}
+                    isEnrichingMissing={isEnrichingMissing}
                     onSelectLead={(leadId) => {
                       setLeads((prev) => {
                         const target = prev.find((item) => item.id === leadId);

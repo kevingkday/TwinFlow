@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { ArrowUpRight, CheckCircle2, ChevronLeft, ChevronRight, Globe, Layers, Trash2 } from 'lucide-react';
+import { ArrowUpRight, CheckCircle2, ChevronLeft, ChevronRight, Globe, Layers, Loader2, Mail, Trash2, UserSearch } from 'lucide-react';
 import type { LeadCardData } from '../types/lead';
 
 const PAGE_SIZE = 10;
@@ -8,6 +8,8 @@ interface DeckQueueListProps {
   leads: LeadCardData[];
   onSelectLead: (leadId: string) => void;
   onDismissLead?: (leadId: string) => void;
+  onEnrichMissing?: () => void;
+  isEnrichingMissing?: boolean;
 }
 
 function formatSourceLabel(lead: LeadCardData): string {
@@ -23,9 +25,19 @@ function formatSourceLabel(lead: LeadCardData): string {
   return rawSource || 'News Source';
 }
 
-export const DeckQueueList: React.FC<DeckQueueListProps> = ({ leads, onSelectLead, onDismissLead }) => {
+export const DeckQueueList: React.FC<DeckQueueListProps> = ({
+  leads,
+  onSelectLead,
+  onDismissLead,
+  onEnrichMissing,
+  isEnrichingMissing = false,
+}) => {
   const [page, setPage] = useState(0);
   if (leads.length === 0) return null;
+
+  const missingContactCount = leads.filter(
+    (lead) => !lead.decisionMaker?.name?.trim() || !lead.decisionMaker?.email?.trim()
+  ).length;
 
   const totalPages = Math.max(1, Math.ceil(leads.length / PAGE_SIZE));
   const currentPage = Math.min(page, totalPages - 1);
@@ -42,9 +54,30 @@ export const DeckQueueList: React.FC<DeckQueueListProps> = ({ leads, onSelectLea
             {leads.length}
           </span>
         </div>
-        <p className="text-xs text-slate-500">
-          Select any lead below to display and triage it above
-        </p>
+        <div className="flex items-center gap-3">
+          {onEnrichMissing && missingContactCount > 0 && (
+            <button
+              type="button"
+              onClick={onEnrichMissing}
+              disabled={isEnrichingMissing}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-blue-600 hover:bg-blue-700 disabled:opacity-60 text-white shadow-xs transition-colors cursor-pointer"
+            >
+              {isEnrichingMissing ? (
+                <Loader2 className="w-3.5 h-3.5 animate-spin" />
+              ) : (
+                <UserSearch className="w-3.5 h-3.5" />
+              )}
+              <span>
+                {isEnrichingMissing
+                  ? 'Discovering Contacts...'
+                  : `Find Missing Contacts (${missingContactCount})`}
+              </span>
+            </button>
+          )}
+          <p className="text-xs text-slate-500 hidden md:block">
+            Select any lead below to display and triage it above
+          </p>
+        </div>
       </div>
 
       <div className="divide-y divide-slate-100">
@@ -112,6 +145,12 @@ export const DeckQueueList: React.FC<DeckQueueListProps> = ({ leads, onSelectLea
                       {company ? '• ' : ''}
                       {lead.decisionMaker.name}
                       {lead.decisionMaker.title ? ` (${lead.decisionMaker.title})` : ''}
+                    </span>
+                  )}
+                  {lead.decisionMaker?.email && (
+                    <span className="inline-flex items-center gap-1 text-emerald-700 font-medium">
+                      <Mail className="w-3 h-3" />
+                      {lead.decisionMaker.email}
                     </span>
                   )}
                 </div>

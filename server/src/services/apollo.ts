@@ -10,41 +10,54 @@ export interface ApolloContactResult {
   email?: string;
   linkedinUrl?: string;
   avatarUrl?: string;
+  companyDomain?: string;
+  apolloPersonId?: string;
   matched: boolean;
   status: 'verified' | 'inferred' | 'fallback';
+}
+
+export function stripLegalSuffix(companyName: string): string {
+  return (companyName || '')
+    .replace(/,?\s*\b(inc|incorporated|corp|corporation|ltd|limited|llc|llp|lp|co|company|plc|gmbh|sa|ulc)\.?$/i, '')
+    .trim();
 }
 
 export async function findApolloContact(
   name: string,
   role: string,
   companyDomain: string,
-  apiKey?: string
+  apiKey?: string,
+  organizationName?: string
 ): Promise<ApolloContactResult> {
   const cleanKey = (apiKey || '').trim();
-  
+
   // Clean honorifics / titles from name so search and fallback email are clean
   const cleanFullName = name.replace(/^(dr|mr|mrs|ms|prof|hon)\.?\s+/i, '').trim() || name.trim();
   const nameParts = cleanFullName.split(/\s+/);
   const firstName = nameParts[0] || 'Executive';
   const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : '';
-  const cleanDomain = companyDomain.replace(/^https?:\/\//, '').replace(/\/.*$/, '').trim();
+  const cleanDomain = (companyDomain || '').replace(/^https?:\/\//, '').replace(/\/.*$/, '').replace(/^www\./, '').trim();
+  const cleanOrgName = (organizationName || '').trim();
 
-  // If live Apollo key is supplied, query Apollo People Match endpoint
-  if (cleanKey && !cleanKey.includes('your_') && cleanKey.length > 10) {
+  // If live Apollo key is supplied and we have a domain or organization name, query Apollo People Match
+  if (cleanKey && !cleanKey.includes('your_') && cleanKey.length > 10 && (cleanDomain || cleanOrgName)) {
     try {
-      const response = await fetch('https://api.apollo.io/v1/people/match', {
+      const payload: Record<string, string> = {
+        first_name: firstName,
+        last_name: lastName,
+      };
+      if (cleanDomain) payload.domain = cleanDomain;
+      if (cleanOrgName) payload.organization_name = cleanOrgName;
+      if (role) payload.title = role;
+
+      const response = await fetch('https://api.apollo.io/api/v1/people/match', {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
           'Cache-Control': 'no-cache',
           'X-Api-Key': cleanKey,
         },
-        body: JSON.stringify({
-          first_name: firstName,
-          last_name: lastName,
-          domain: cleanDomain,
-          title: role,
-        }),
+        body: JSON.stringify(payload),
       });
 
       if (response.ok) {
@@ -55,6 +68,7 @@ export async function findApolloContact(
             linkedin_url?: string;
             photo_url?: string;
             id?: string;
+            organization?: { primary_domain?: string };
           };
         };
 
@@ -72,18 +86,33 @@ export async function findApolloContact(
           }
         }
 
+        const resolvedDomain = json.person?.organization?.primary_domain || cleanDomain || undefined;
+
         if (json.person?.email && isVerifiedEmailStatus(json.person.email_status)) {
           return {
             email: json.person.email,
             linkedinUrl: json.person.linkedin_url,
             avatarUrl,
+            companyDomain: resolvedDomain,
+            apolloPersonId: json.person.id,
             matched: true,
             status: 'verified',
           };
         }
+
+        if (json.person?.linkedin_url || avatarUrl || resolvedDomain) {
+          return {
+            linkedinUrl: json.person?.linkedin_url,
+            avatarUrl,
+            companyDomain: resolvedDomain,
+            apolloPersonId: json.person?.id,
+            matched: false,
+            status: 'fallback',
+          };
+        }
       }
     } catch (err) {
-      console.warn(`Apollo match failed for ${name} @ ${cleanDomain}, falling back gracefully:`, err);
+      console.warn(`Apollo match failed for ${name} @ ${cleanDomain || cleanOrgName}, falling back gracefully:`, err);
     }
   }
 
@@ -101,10 +130,22 @@ export async function findApolloContact(
 const APOLLO_BASE = 'https://api.apollo.io/api/v1';
 
 /** Default buyer titles when the profile has none. */
-export const DEFAULT_BUYER_TITLES = ['CEO', 'Founder', 'President', 'Owner', 'COO', 'CFO'];
+export const DEFAULT_BUYER_TITLES = [
+  'CEO',
+  'Founder',
+  'Co-Founder',
+  'President',
+  'Owner',
+  'Managing Director',
+  'COO',
+  'CFO',
+  'CTO',
+];
 
 /** Credit-costing reveals (people/match by id) per signal. Search itself is free. */
 export const APOLLO_MAX_REVEALS_PER_SIGNAL = 1;
+/** Maximum reveal attempts to find a contact with a verified email when top hit lacks one. */
+const APOLLO_MAX_REVEAL_ATTEMPTS = 3;
 
 export type ContactSource = 'article' | 'company' | 'lookalike' | 'related';
 
@@ -118,6 +159,7 @@ export interface ApolloPersonHit {
 
 export interface ApolloPeopleSearchParams {
   organizationDomains?: string[];
+  organizationIds?: string[];
   organizationName?: string;
   /** Undocumented (beta) but verified: people at companies similar to these Apollo org ids. */
   lookalikeOrganizationIds?: string[];
@@ -196,6 +238,7 @@ export async function searchApolloPeople(params: ApolloPeopleSearchParams, apiKe
   if (!key) return [];
   const body: Record<string, unknown> = { page: 1, per_page: params.perPage ?? 10 };
   if (params.organizationDomains?.length) body.q_organization_domains_list = params.organizationDomains;
+  if (params.organizationIds?.length) body.organization_ids = params.organizationIds;
   if (params.organizationName) body.q_organization_name = params.organizationName;
   if (params.lookalikeOrganizationIds?.length) body.lookalike_organization_ids = params.lookalikeOrganizationIds.slice(0, 5);
   if (params.lookalikePersonIds?.length) body.lookalike_person_ids = params.lookalikePersonIds.slice(0, 5);
@@ -227,6 +270,70 @@ export async function searchApolloPeople(params: ApolloPeopleSearchParams, apiKe
   } catch (err) {
     console.warn('[Apollo] people search failed:', err);
     return [];
+  }
+}
+
+/** Search Apollo organizations by name to resolve canonical organization_id and primary_domain. */
+export async function searchApolloOrganization(
+  companyName: string,
+  locations?: string[],
+  apiKey?: string
+): Promise<ApolloOrganization | null> {
+  const key = liveApolloKey(apiKey);
+  const cleanName = (companyName || '').trim();
+  if (!key || !cleanName) return null;
+  try {
+    const body: Record<string, unknown> = {
+      q_organization_name: cleanName,
+      page: 1,
+      per_page: 5,
+    };
+    if (locations?.length) body.organization_locations = locations;
+    const response = await fetch(`${APOLLO_BASE}/mixed_companies/search`, {
+      method: 'POST',
+      headers: apolloHeaders(key),
+      body: JSON.stringify(body),
+    });
+    if (!response.ok) return null;
+    const json = (await response.json()) as {
+      organizations?: Array<{ id?: string; name?: string; primary_domain?: string; industry?: string }>;
+      accounts?: Array<{ id?: string; name?: string; primary_domain?: string; domain?: string; industry?: string }>;
+    };
+    const candidates = [
+      ...(json.organizations || []),
+      ...(json.accounts || []).map((a) => ({
+        id: a.id,
+        name: a.name,
+        primary_domain: a.primary_domain || a.domain,
+        industry: a.industry,
+      })),
+    ].filter((o) => o.id || o.primary_domain);
+    if (candidates.length === 0) return null;
+
+    const targetNorm = stripLegalSuffix(cleanName).toLowerCase();
+    const scored = candidates
+      .map((org) => {
+        const orgNorm = stripLegalSuffix(org.name || '').toLowerCase();
+        let score = 0;
+        if (orgNorm === targetNorm) score += 10;
+        else if (orgNorm.startsWith(targetNorm) || targetNorm.startsWith(orgNorm)) score += 6;
+        else if (orgNorm.includes(targetNorm) || targetNorm.includes(orgNorm)) score += 3;
+        if (org.primary_domain) score += 2;
+        return { org, score };
+      })
+      .sort((a, b) => b.score - a.score);
+
+    const best = scored[0]?.org;
+    if (!best || scored[0].score < 3) return null;
+    return {
+      id: best.id || '',
+      name: best.name || cleanName,
+      domain: best.primary_domain || '',
+      industry: best.industry,
+    };
+  } catch (err) {
+    console.warn(`[Apollo] organization search failed for ${cleanName}:`, err);
+    return null;
   }
 }
 
@@ -310,7 +417,7 @@ export function rankApolloHits(hits: ApolloPersonHit[], buyerTitles: string[]): 
     if (wanted.some((w) => new RegExp(`(^|[^a-z])${w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}([^a-z]|$)`).test(title))) s += 4;
     if (SENIOR_TITLE.test(hit.title)) s += 3;
     if (WEAK_TITLE.test(hit.title)) s -= 6;
-    if (hit.hasEmail) s += 2;
+    if (hit.hasEmail) s += 5;
     return s;
   };
   return hits
@@ -324,15 +431,36 @@ async function revealTop(
   buyerTitles: string[],
   source: ContactSource,
   apiKey: string,
-  fallbackCompany: string
+  fallbackCompany: string,
+  fallbackDomain?: string
 ): Promise<ResolvedContact[]> {
   const ranked = rankApolloHits(hits, buyerTitles).filter((hit) => !WEAK_TITLE.test(hit.title) || hits.length === 1);
   const out: ResolvedContact[] = [];
+  let bestWithoutEmail: ResolvedContact | null = null;
+  let attempts = 0;
+
   for (const hit of ranked) {
-    if (out.length >= APOLLO_MAX_REVEALS_PER_SIGNAL) break;
+    if (out.length >= APOLLO_MAX_REVEALS_PER_SIGNAL || attempts >= APOLLO_MAX_REVEAL_ATTEMPTS) break;
+    // After trying one hit without email, only spend additional reveals on hits that report hasEmail
+    if (attempts > 0 && !hit.hasEmail && bestWithoutEmail) continue;
+    attempts += 1;
     const person = await revealApolloPerson(hit.id, apiKey);
     if (!person) continue;
-    out.push({ ...person, title: person.title || hit.title, company: person.company || hit.organizationName || fallbackCompany, source });
+    const resolved: ResolvedContact = {
+      ...person,
+      title: person.title || hit.title,
+      company: person.company || hit.organizationName || fallbackCompany,
+      companyDomain: person.companyDomain || fallbackDomain || undefined,
+      source,
+    };
+    if (resolved.emailVerified && resolved.email) {
+      out.push(resolved);
+    } else if (!bestWithoutEmail) {
+      bestWithoutEmail = resolved;
+    }
+  }
+  if (out.length === 0 && bestWithoutEmail) {
+    out.push(bestWithoutEmail);
   }
   return out;
 }
@@ -353,11 +481,43 @@ export async function resolveSignalContacts(input: ContactResolutionInput, apiKe
   const company = (input.companyName || '').trim();
   const domain = (input.companyDomain || '').trim();
 
-  // 1. Person named in the article: keep them even without a verified email.
+  // 1. Person named in the article: match via domain and/or organization name so we find their verified email.
   if (input.articlePerson?.name) {
-    const match = domain
-      ? await findApolloContact(input.articlePerson.name, input.articlePerson.role, domain, apiKey)
-      : ({ matched: false, status: 'fallback' } as ApolloContactResult);
+    const strippedCompany = stripLegalSuffix(company);
+    let match: ApolloContactResult = { matched: false, status: 'fallback' };
+    if (domain || company) {
+      match = await findApolloContact(input.articlePerson.name, input.articlePerson.role, domain, apiKey, company);
+      if (!match.matched && strippedCompany && strippedCompany !== company) {
+        const retry = await findApolloContact(
+          input.articlePerson.name,
+          input.articlePerson.role,
+          domain,
+          apiKey,
+          strippedCompany
+        );
+        if (retry.matched || (!match.linkedinUrl && retry.linkedinUrl)) {
+          match = retry;
+        }
+      }
+      if (!match.matched && !domain && key && (strippedCompany || company)) {
+        const org = await searchApolloOrganization(strippedCompany || company, input.locations, key);
+        if (org?.domain) {
+          trail.push(`article_org:${org.domain}`);
+          const orgMatch = await findApolloContact(
+            input.articlePerson.name,
+            input.articlePerson.role,
+            org.domain,
+            apiKey,
+            org.name
+          );
+          if (orgMatch.matched || (!match.linkedinUrl && orgMatch.linkedinUrl)) {
+            match = orgMatch;
+          } else if (!match.companyDomain) {
+            match = { ...match, companyDomain: org.domain };
+          }
+        }
+      }
+    }
     trail.push(`article:${match.status}`);
     return {
       source: 'article',
@@ -367,10 +527,11 @@ export async function resolveSignalContacts(input: ContactResolutionInput, apiKe
           name: input.articlePerson.name,
           title: input.articlePerson.role,
           company,
-          companyDomain: domain || undefined,
+          companyDomain: match.companyDomain || domain || undefined,
           email: match.email,
           linkedinUrl: match.linkedinUrl,
           avatarUrl: match.avatarUrl,
+          apolloPersonId: match.apolloPersonId,
           source: 'article',
           emailVerified: match.status === 'verified',
         },
@@ -389,33 +550,79 @@ export async function resolveSignalContacts(input: ContactResolutionInput, apiKe
   ]);
   const isRealCompany = company && !STOP_CITIES.has(company.toLowerCase()) && company.length >= 2;
 
+  // Progressive title search for a specific company: custom buyer titles -> default exec titles -> any title.
+  const customTitlesDiffer =
+    Boolean(input.buyerTitles?.length) &&
+    input.buyerTitles!.map((t) => t.toLowerCase()).join('|') !== DEFAULT_BUYER_TITLES.map((t) => t.toLowerCase()).join('|');
+
+  const searchCompanyHits = async (
+    baseParams: Omit<ApolloPeopleSearchParams, 'personTitles'>,
+    label: string
+  ): Promise<ApolloPersonHit[]> => {
+    const primaryHits = await searchApolloPeople({ ...baseParams, personTitles: titles }, key);
+    trail.push(`${label}:${primaryHits.length}`);
+    if (primaryHits.length > 0) return primaryHits;
+
+    if (customTitlesDiffer) {
+      const execHits = await searchApolloPeople({ ...baseParams, personTitles: DEFAULT_BUYER_TITLES }, key);
+      trail.push(`${label}_exec:${execHits.length}`);
+      if (execHits.length > 0) return execHits;
+    }
+
+    const anyHits = await searchApolloPeople(baseParams, key);
+    trail.push(`${label}_any:${anyHits.length}`);
+    return anyHits;
+  };
+
   // 2. Article company, no named person.
   if (isRealCompany || domain) {
     if (domain) {
-      const domainHits = await searchApolloPeople({ organizationDomains: [domain], personTitles: titles }, key);
-      trail.push(`company_domain:${domainHits.length}`);
+      const domainHits = await searchCompanyHits({ organizationDomains: [domain] }, 'company_domain');
       if (domainHits.length > 0) {
-        const contacts = await revealTop(domainHits, titles, 'company', key, company);
+        const contacts = await revealTop(domainHits, titles, 'company', key, company, domain);
         if (contacts.length > 0) return { contacts, source: 'company', trail };
       }
     }
 
     if (isRealCompany) {
-      const localHits = await searchApolloPeople(
-        { organizationName: company, organizationLocations: input.locations, personTitles: titles },
-        key
+      const strippedCompany = stripLegalSuffix(company);
+      const localHits = await searchCompanyHits(
+        { organizationName: company, organizationLocations: input.locations },
+        'company_local'
       );
-      trail.push(`company_local:${localHits.length}`);
       if (localHits.length > 0) {
         const contacts = await revealTop(localHits, titles, 'company', key, company);
         if (contacts.length > 0) return { contacts, source: 'company', trail };
       }
 
       if (input.locations?.length) {
-        const nationalHits = await searchApolloPeople({ organizationName: company, personTitles: titles }, key);
-        trail.push(`company_any_loc:${nationalHits.length}`);
+        const nationalHits = await searchCompanyHits({ organizationName: company }, 'company_any_loc');
         if (nationalHits.length > 0) {
           const contacts = await revealTop(nationalHits, titles, 'company', key, company);
+          if (contacts.length > 0) return { contacts, source: 'company', trail };
+        }
+      }
+
+      if (strippedCompany && strippedCompany !== company) {
+        const strippedHits = await searchCompanyHits({ organizationName: strippedCompany }, 'company_stripped');
+        if (strippedHits.length > 0) {
+          const contacts = await revealTop(strippedHits, titles, 'company', key, company);
+          if (contacts.length > 0) return { contacts, source: 'company', trail };
+        }
+      }
+
+      // Resolve organization domain/id via Apollo Organizations Search as a final company-scoped lookup
+      const org =
+        (await searchApolloOrganization(strippedCompany || company, input.locations, key)) ||
+        (input.locations?.length ? await searchApolloOrganization(strippedCompany || company, undefined, key) : null);
+      if (org && (org.domain || org.id)) {
+        trail.push(`company_org:${org.domain || org.id}`);
+        const orgHits = await searchCompanyHits(
+          org.domain ? { organizationDomains: [org.domain] } : { organizationIds: [org.id] },
+          'company_org_people'
+        );
+        if (orgHits.length > 0) {
+          const contacts = await revealTop(orgHits, titles, 'company', key, company, org.domain);
           if (contacts.length > 0) return { contacts, source: 'company', trail };
         }
       }

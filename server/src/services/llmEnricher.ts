@@ -899,7 +899,8 @@ export async function extractProspectsFromArticle(
                 role: 'system',
                 content: `Extract EVERY distinct operating company that is a prospect, recipient, winner, or subject in this text.
 Return ALL companies present — never skip or summarize. Do NOT include government agencies, publishers, or partners unless they are recipients.
-Respond with JSON: { "prospects": [ { "c": "Company Name", "l": "City, Prov/State or empty", "i": "Industry or empty", "s": "1 short sentence summary" } ] }`,
+If a company's website domain or a named executive/contact for that company is explicitly mentioned in the text, include it; otherwise leave those fields empty (never invent names or domains).
+Respond with JSON: { "prospects": [ { "c": "Company Name", "l": "City, Prov/State or empty", "i": "Industry or empty", "d": "domain.com or empty", "p": "Named contact or empty", "r": "Contact title or empty", "s": "1 short sentence summary" } ] }`,
               },
               {
                 role: 'user',
@@ -917,17 +918,39 @@ Respond with JSON: { "prospects": [ { "c": "Company Name", "l": "City, Prov/Stat
         const raw = json.choices?.[0]?.message?.content;
         if (!raw) return [];
         const parsed = JSON.parse(raw) as {
-          prospects?: Array<{ c?: string; l?: string; i?: string; s?: string; companyName?: string; location?: string; industry?: string; triggerSummary?: string }>;
+          prospects?: Array<{
+            c?: string;
+            l?: string;
+            i?: string;
+            d?: string;
+            p?: string;
+            r?: string;
+            s?: string;
+            companyName?: string;
+            location?: string;
+            industry?: string;
+            domain?: string;
+            decisionMakerName?: string;
+            decisionMakerRole?: string;
+            triggerSummary?: string;
+          }>;
         };
         return (parsed.prospects || [])
-          .map((item) => ({
-            companyName: cleanCompanyName(String(item.c || item.companyName || '').trim()),
-            location: (item.l || item.location || '').trim(),
-            industry: (item.i || item.industry || '').trim(),
-            domain: '',
-            triggerSummary: String(item.s || item.triggerSummary || headline).trim(),
-            signalType: 'Funding & Expansion',
-          }))
+          .map((item) => {
+            const rawPerson = String(item.p || item.decisionMakerName || '').trim();
+            const verifiedPerson = rawPerson && nameAppearsInText(rawPerson, chunkText) ? rawPerson : '';
+            const rawRole = String(item.r || item.decisionMakerRole || '').trim();
+            return {
+              companyName: cleanCompanyName(String(item.c || item.companyName || '').trim()),
+              location: (item.l || item.location || '').trim(),
+              industry: (item.i || item.industry || '').trim(),
+              domain: usableCompanyDomain(item.d || item.domain || ''),
+              triggerSummary: String(item.s || item.triggerSummary || headline).trim(),
+              signalType: 'Funding & Expansion',
+              decisionMakerName: verifiedPerson || undefined,
+              decisionMakerRole: verifiedPerson && rawRole ? rawRole : undefined,
+            };
+          })
           .filter((item) => item.companyName.length >= 2);
       } catch (err) {
         console.warn('[ExtractProspects] chunk failed:', err instanceof Error ? err.message : String(err));

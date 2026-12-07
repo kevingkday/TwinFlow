@@ -392,12 +392,42 @@ signalsRouter.get('/deck', async (c) => {
     const targetCampaignId = c.req.query('campaignId') || user.activeCampaignId;
     const deck = await getQueuedLeadDeckForUser(db, user, { campaignId: targetCampaignId, limit: 100 });
 
+    // Surface any running manual_multi contact-enrichment job so the UI can auto-resume polling
+    // (critical for email-forwarded articles, Apple Shortcuts, or refreshed tabs).
+    const runningJobs = await db
+      .select({
+        id: schema.scoutJobs.id,
+        message: schema.scoutJobs.message,
+        progress: schema.scoutJobs.progress,
+        stateJson: schema.scoutJobs.stateJson,
+      })
+      .from(schema.scoutJobs)
+      .where(and(eq(schema.scoutJobs.userId, user.id), eq(schema.scoutJobs.status, 'running')))
+      .orderBy(desc(schema.scoutJobs.updatedAt))
+      .limit(5);
+
+    const activeEnrichmentRow = runningJobs.find((j) => {
+      try {
+        const parsed = JSON.parse(j.stateJson || '{}') as { mode?: string };
+        return parsed.mode === 'manual_multi';
+      } catch {
+        return false;
+      }
+    });
+
     return c.json({
       success: true,
       count: deck.count,
       signals: deck.signals,
       demoSignals: deck.demoSignals,
       approvedCount: deck.approvedCount,
+      activeEnrichmentJob: activeEnrichmentRow
+        ? {
+            id: activeEnrichmentRow.id,
+            message: activeEnrichmentRow.message,
+            progress: activeEnrichmentRow.progress,
+          }
+        : null,
       user: {
         id: user.id,
         email: user.email,
@@ -529,50 +559,8 @@ signalsRouter.get('/ingest/status/:jobId', async (c) => {
   try {
     const rawState = JSON.parse(job.stateJson || '{}') as any;
     if (rawState.mode === 'manual_multi') {
-      const items = (rawState.items || []) as ManualMultiItem[];
-      const batchEnd = Math.min(items.length, (rawState.nextIndex || 0) + 2);
-      for (let i = rawState.nextIndex || 0; i < batchEnd; i += 1) {
-        if (i > (rawState.nextIndex || 0)) await new Promise((r) => setTimeout(r, 250));
-        await enrichManualProspectItem(db, c.env, user, rawState.context, items[i]);
-      }
-      rawState.nextIndex = batchEnd;
-      const done = rawState.nextIndex >= items.length;
-      if (done) {
-        const finalMsg = `Added all ${items.length} prospects with contacts and drafts!`;
-        const finalResult = { success: true, ingestedCount: items.length, message: finalMsg };
-        await db
-          .update(schema.scoutJobs)
-          .set({
-            status: 'completed',
-            stage: 'done',
-            progress: 100,
-            message: finalMsg,
-            stateJson: null,
-            resultJson: JSON.stringify(finalResult),
-            updatedAt: new Date().toISOString(),
-          })
-          .where(eq(schema.scoutJobs.id, job.id));
-        return c.json({
-          success: true,
-          job: { id: job.id, status: 'completed', stage: 'done', progress: 100, message: finalMsg, result: finalResult },
-        });
-      }
-      const progress = Math.min(95, 10 + Math.round((rawState.nextIndex / Math.max(1, items.length)) * 85));
-      const msg = `Pulling contacts & drafts (${rawState.nextIndex} of ${items.length} prospects)...`;
-      await db
-        .update(schema.scoutJobs)
-        .set({
-          stage: 'enriching',
-          progress,
-          message: msg,
-          stateJson: JSON.stringify(rawState),
-          updatedAt: new Date().toISOString(),
-        })
-        .where(eq(schema.scoutJobs.id, job.id));
-      return c.json({
-        success: true,
-        job: { id: job.id, status: 'running', stage: 'enriching', progress, message: msg },
-      });
+      const stepResult = await advanceManualMultiJob(db, c.env, user, job.id, rawState, 3);
+      return c.json({ success: true, job: stepResult });
     }
 
     const state = rawState as PersistedScoutState;
@@ -1682,23 +1670,62 @@ signalsRouter.post('/:id/enrich-contact', async (c) => {
       return c.json({ success: false, error: 'Signal not found' }, 404);
     }
 
-    const contactName = (body.name || signal.contacts?.[0]?.name || 'Executive').trim();
-    const contactTitle = (body.title || signal.contacts?.[0]?.title || '').trim();
-    const cleanDomain = `${signal.companyName.toLowerCase().replace(/[^a-z0-9]/g, '')}.com`;
+    const existingPrimary =
+      signal.contacts?.find((ct: any) => ct.id === body.contactId) ||
+      signal.contacts?.[0] ||
+      null;
+    const requestedName = (body.name || existingPrimary?.name || '').trim();
+    const requestedTitle = (body.title || existingPrimary?.title || '').trim();
+    const articlePerson =
+      requestedName && !/^(executive|unknown|n\/a)$/i.test(requestedName)
+        ? { name: requestedName, role: requestedTitle }
+        : null;
 
-    // 1. Apollo Search
-    const apollo = await findApolloContact(contactName, contactTitle, cleanDomain, c.env.APOLLO_API_KEY);
+    let buyerRoles: string[] = [];
+    try {
+      const parsed = JSON.parse(user.buyerRoles || '[]');
+      if (Array.isArray(parsed)) {
+        buyerRoles = parsed
+          .filter((r): r is string => typeof r === 'string')
+          .flatMap((r) => r.split('/'))
+          .map((r) => r.replace(/\([^)]*\)/g, '').trim())
+          .filter(Boolean);
+      }
+    } catch {
+      buyerRoles = [];
+    }
 
-    const nameParts = contactName.split(/\s+/);
-    const firstName = nameParts[0] || 'Executive';
-    const lastName = nameParts.length > 1 ? nameParts.slice(1).join(' ') : 'Leader';
-    const fallbackEmail = `${firstName.toLowerCase()}.${lastName.toLowerCase().replace(/[^a-z0-9]/g, '')}@${cleanDomain}`;
-    const resolvedEmail = apollo.email || fallbackEmail;
-    const resolvedLinkedin = apollo.linkedinUrl || `https://linkedin.com/in/${firstName.toLowerCase()}-${lastName.toLowerCase().replace(/[^a-z0-9]/g, '')}`;
+    // 1. Real Apollo contact & email discovery (never invent guessed emails or fake LinkedIn URLs)
+    const resolution = await resolveSignalContacts(
+      {
+        articlePerson,
+        companyName: signal.companyName,
+        companyDomain: usableCompanyDomain(existingPrimary?.companyDomain || ''),
+        buyerTitles: buyerRoles.length ? buyerRoles : undefined,
+      },
+      c.env.APOLLO_API_KEY
+    );
+
+    const resolved = resolution.contacts[0];
+    if (!resolved) {
+      return c.json({
+        success: false,
+        error: `No verified decision maker found in Apollo for ${signal.companyName}.`,
+      }, 404);
+    }
+
+    const contactName = resolved.name || requestedName;
+    const contactTitle = resolved.title || requestedTitle;
+    const resolvedEmail = resolved.email || existingPrimary?.email || null;
+    const resolvedLinkedin = resolved.linkedinUrl || existingPrimary?.linkedinUrl || null;
+    const resolvedAvatar = resolved.avatarUrl || existingPrimary?.avatarUrl || null;
+    const resolvedDomain = resolved.companyDomain || existingPrimary?.companyDomain || null;
 
     // 2. Update or insert contact in D1
     let existingContact = signal.contacts?.find(
-      (ct: any) => ct.id === body.contactId || ct.name.toLowerCase() === contactName.toLowerCase()
+      (ct: any) =>
+        ct.id === body.contactId ||
+        (contactName && ct.name.toLowerCase() === contactName.toLowerCase())
     );
 
     const now = new Date().toISOString();
@@ -1707,9 +1734,14 @@ signalsRouter.post('/:id/enrich-contact', async (c) => {
       await db
         .update(schema.contacts)
         .set({
+          name: contactName || existingContact.name,
+          title: contactTitle || existingContact.title,
           email: resolvedEmail,
           linkedinUrl: resolvedLinkedin,
-          avatarUrl: apollo.avatarUrl || existingContact.avatarUrl || null,
+          avatarUrl: resolvedAvatar,
+          company: resolved.company || existingContact.company || signal.companyName,
+          companyDomain: resolvedDomain,
+          source: resolved.source || existingContact.source,
           updatedAt: now,
         })
         .where(eq(schema.contacts.id, existingContact.id));
@@ -1722,7 +1754,10 @@ signalsRouter.post('/:id/enrich-contact', async (c) => {
         title: contactTitle,
         email: resolvedEmail,
         linkedinUrl: resolvedLinkedin,
-        avatarUrl: apollo.avatarUrl || null,
+        avatarUrl: resolvedAvatar,
+        company: resolved.company || signal.companyName,
+        companyDomain: resolvedDomain,
+        source: resolved.source,
         createdAt: now,
         updatedAt: now,
       });
@@ -1733,13 +1768,14 @@ signalsRouter.post('/:id/enrich-contact', async (c) => {
         title: contactTitle,
         email: resolvedEmail,
         linkedinUrl: resolvedLinkedin,
-        avatarUrl: apollo.avatarUrl || null,
+        avatarUrl: resolvedAvatar,
       } as any;
     }
 
     // 3. Generate tailored outreach pitch
+    const firstName = (contactName.split(/\s+/)[0] || 'there').trim();
     const tailoredSubject = `Scaling ${signal.companyName}'s pipeline around ${signal.signalType}`;
-    const tailoredBody = `Hi ${firstName},\n\nSaw the announcement regarding "${signal.title}" — congratulations to you and the team at ${signal.companyName}!\n\nAs ${contactTitle}, navigating the operational shifts and strategic scaling that follow this catalyst is crucial. TwinFlow surfaces real-time market intelligence and automates high-intent pipeline before competitors even spot the announcement.\n\nWould you be open to a 10-minute workflow review next week to explore how this applies to ${signal.companyName}?`;
+    const tailoredBody = `Hi ${firstName},\n\nSaw the announcement regarding "${signal.title}" — congratulations to you and the team at ${signal.companyName}!\n\nAs ${contactTitle || 'a leader on the team'}, navigating the operational shifts and strategic scaling that follow this catalyst is crucial. TwinFlow surfaces real-time market intelligence and automates high-intent pipeline before competitors even spot the announcement.\n\nWould you be open to a 10-minute workflow review next week to explore how this applies to ${signal.companyName}?`;
 
     return c.json({
       success: true,
@@ -1747,11 +1783,12 @@ signalsRouter.post('/:id/enrich-contact', async (c) => {
         id: existingContact!.id,
         name: contactName,
         title: contactTitle,
-        company: signal.companyName,
+        company: resolved.company || signal.companyName,
+        companyDomain: resolvedDomain,
         email: resolvedEmail,
         linkedinUrl: resolvedLinkedin,
-        avatarUrl: apollo.avatarUrl || existingContact!.avatarUrl || null,
-        isEnriched: true,
+        avatarUrl: resolvedAvatar,
+        isEnriched: Boolean(resolvedEmail),
       },
       outreachDraft: {
         subject: tailoredSubject,
@@ -2767,10 +2804,24 @@ async function enrichManualProspectItem(
   user: typeof schema.users.$inferSelect,
   ctx: ManualMultiContext,
   item: ManualMultiItem
-): Promise<void> {
+): Promise<{ foundContact: boolean; foundEmail: boolean }> {
+  const existingContacts = await db
+    .select()
+    .from(schema.contacts)
+    .where(eq(schema.contacts.signalId, item.signalId));
+
+  // If this signal already has a contact with an email, nothing to enrich.
+  const alreadyHasEmail = existingContacts.some((ct) => Boolean((ct.email || '').trim()));
+  if (alreadyHasEmail) {
+    return { foundContact: true, foundEmail: true };
+  }
+
+  const existingNamed = existingContacts.find((ct) => Boolean((ct.name || '').trim()));
+  const personName = item.decisionMakerName || existingNamed?.name || '';
+  const personRole = item.decisionMakerRole || existingNamed?.title || '';
   const articlePerson =
-    item.decisionMakerName && !isNonBuyerRole(item.decisionMakerRole || '')
-      ? { name: item.decisionMakerName, role: item.decisionMakerRole || '' }
+    personName && !isNonBuyerRole(personRole)
+      ? { name: personName, role: personRole }
       : null;
 
   const cleanTitles = ctx.buyerRoles
@@ -2778,97 +2829,134 @@ async function enrichManualProspectItem(
     .map((r) => r.replace(/\([^)]*\)/g, '').trim())
     .filter(Boolean);
 
-  let resolution = await resolveSignalContacts(
+  const itemLocations = item.location ? [item.location] : undefined;
+  const companyDomain = usableCompanyDomain(item.companyDomain || existingNamed?.companyDomain || '');
+
+  const resolution = await resolveSignalContacts(
     {
       articlePerson,
       companyName: item.companyName,
-      companyDomain: item.companyDomain || '',
-      buyerTitles: cleanTitles.length ? cleanTitles : ['CEO', 'Founder', 'President', 'Owner', 'CFO', 'COO'],
+      companyDomain,
+      buyerTitles: cleanTitles.length ? cleanTitles : undefined,
       industries: item.industry ? [item.industry] : [],
-      locations: undefined,
+      locations: itemLocations,
     },
     env.APOLLO_API_KEY
   );
-  if (resolution.contacts.length === 0) {
-    const strippedName = item.companyName.replace(/,?\s*\b(inc|corp|corporation|ltd|limited|llc|llp)\.?$/i, '').trim();
-    if (strippedName && strippedName !== item.companyName) {
-      resolution = await resolveSignalContacts(
-        {
-          articlePerson,
-          companyName: strippedName,
-          companyDomain: item.companyDomain || '',
-          buyerTitles: cleanTitles.length ? cleanTitles : ['CEO', 'Founder', 'President', 'Owner', 'CFO', 'COO'],
-          industries: item.industry ? [item.industry] : [],
-          locations: undefined,
-        },
-        env.APOLLO_API_KEY
-      );
+
+  // If an article-named person had no verified email in Apollo, also search the company for a
+  // reachable decision maker with a verified email so the lead is still actionable.
+  let contactsToSave = resolution.contacts;
+  if (articlePerson && !resolution.contacts.some((ct) => Boolean(ct.email))) {
+    const companyFallback = await resolveSignalContacts(
+      {
+        articlePerson: null,
+        companyName: item.companyName,
+        companyDomain: resolution.contacts[0]?.companyDomain || companyDomain,
+        buyerTitles: cleanTitles.length ? cleanTitles : undefined,
+        industries: item.industry ? [item.industry] : [],
+        locations: itemLocations,
+      },
+      env.APOLLO_API_KEY
+    );
+    const fallbackWithEmail = companyFallback.contacts.find((ct) => Boolean(ct.email));
+    if (fallbackWithEmail) {
+      const samePerson =
+        fallbackWithEmail.name.trim().toLowerCase() === articlePerson.name.trim().toLowerCase();
+      contactsToSave = samePerson
+        ? [fallbackWithEmail]
+        : [fallbackWithEmail, ...resolution.contacts];
     }
   }
 
   const now = new Date().toISOString();
   const uniqueSuffix = Math.random().toString(36).substring(2, 8);
   const draftId = `dr_${Date.now()}_${uniqueSuffix}`;
-  const primary = resolution.contacts[0];
+  const primary = contactsToSave[0];
   let primaryContactId: string | null = null;
-  for (const [position, contact] of resolution.contacts.entries()) {
-    const contactId = `ct_${Date.now()}_${uniqueSuffix}_${position}`;
-    if (position === 0) primaryContactId = contactId;
-    await db.insert(schema.contacts).values({
-      id: contactId,
-      signalId: item.signalId,
-      name: contact.name || '',
-      title: contact.title || '',
-      email: contact.email || null,
-      linkedinUrl: contact.linkedinUrl || null,
-      avatarUrl: contact.avatarUrl || null,
-      company: contact.company || item.companyName,
-      companyDomain: contact.companyDomain || null,
-      source: contact.source,
-      createdAt: now,
-      updatedAt: now,
-    });
+
+  for (const [position, contact] of contactsToSave.entries()) {
+    const matchExisting = existingContacts.find(
+      (ct) => ct.name.trim().toLowerCase() === (contact.name || '').trim().toLowerCase()
+    );
+    if (matchExisting) {
+      if (position === 0) primaryContactId = matchExisting.id;
+      await db
+        .update(schema.contacts)
+        .set({
+          title: contact.title || matchExisting.title,
+          email: contact.email || matchExisting.email || null,
+          linkedinUrl: contact.linkedinUrl || matchExisting.linkedinUrl || null,
+          avatarUrl: contact.avatarUrl || matchExisting.avatarUrl || null,
+          company: contact.company || matchExisting.company || item.companyName,
+          companyDomain: contact.companyDomain || matchExisting.companyDomain || null,
+          source: contact.source || matchExisting.source,
+          updatedAt: now,
+        })
+        .where(eq(schema.contacts.id, matchExisting.id));
+    } else {
+      const contactId = `ct_${Date.now()}_${uniqueSuffix}_${position}`;
+      if (position === 0) primaryContactId = contactId;
+      await db.insert(schema.contacts).values({
+        id: contactId,
+        signalId: item.signalId,
+        name: contact.name || '',
+        title: contact.title || '',
+        email: contact.email || null,
+        linkedinUrl: contact.linkedinUrl || null,
+        avatarUrl: contact.avatarUrl || null,
+        company: contact.company || item.companyName,
+        companyDomain: contact.companyDomain || null,
+        source: contact.source,
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
   }
 
-  const draft = primary
-    ? adaptPitchForContact(
-        {
-          companyName: item.companyName,
-          companyDomain: item.companyDomain || '',
-          signalType: item.signalType,
-          industryTags: item.industry ? [item.industry] : [],
-          summaryBullets: [
-            item.triggerSummary,
-            item.industry ? `Sector: ${item.industry}` : 'Identified from manual article',
-            item.location ? `Location: ${item.location}` : 'Direct prospect extraction',
-          ],
-          articleSummary: item.triggerSummary,
-          verbatimQuotes: [item.triggerSummary],
-          decisionMaker: { name: primary.name || '', role: primary.title || '', company: item.companyName },
-          detectedContacts: [],
-          coldIntroHook: item.triggerSummary,
-          pitchSubject: '',
-          pitchBody: '',
-          competitors: [],
-          suggestedPeerRoles: [],
-        },
-        primary,
-        {
-          publisher: ctx.publisher,
-          userOrganization: ctx.userOrganization,
-          userName: user.name || undefined,
-          userServices: ctx.userServices,
-          valueProp: ctx.valueProp,
-          userMission: ctx.userMission,
-          userIntent: ctx.userIntent,
-          city: ctx.city,
-          triggerSentence: item.triggerSummary,
-          whyMatched: item.triggerSummary,
-        }
-      )
-    : null;
+  const existingDrafts = await db
+    .select({ id: schema.outreachDrafts.id })
+    .from(schema.outreachDrafts)
+    .where(eq(schema.outreachDrafts.signalId, item.signalId))
+    .limit(1);
 
-  if (primaryContactId && draft) {
+  if (primaryContactId && primary && existingDrafts.length === 0) {
+    const draft = adaptPitchForContact(
+      {
+        companyName: item.companyName,
+        companyDomain: primary.companyDomain || item.companyDomain || '',
+        signalType: item.signalType,
+        industryTags: item.industry ? [item.industry] : [],
+        summaryBullets: [
+          item.triggerSummary,
+          item.industry ? `Sector: ${item.industry}` : 'Identified from manual article',
+          item.location ? `Location: ${item.location}` : 'Direct prospect extraction',
+        ],
+        articleSummary: item.triggerSummary,
+        verbatimQuotes: [item.triggerSummary],
+        decisionMaker: { name: primary.name || '', role: primary.title || '', company: item.companyName },
+        detectedContacts: [],
+        coldIntroHook: item.triggerSummary,
+        pitchSubject: '',
+        pitchBody: '',
+        competitors: [],
+        suggestedPeerRoles: [],
+      },
+      primary,
+      {
+        publisher: ctx.publisher,
+        userOrganization: ctx.userOrganization,
+        userName: user.name || undefined,
+        userServices: ctx.userServices,
+        valueProp: ctx.valueProp,
+        userMission: ctx.userMission,
+        userIntent: ctx.userIntent,
+        city: ctx.city,
+        triggerSentence: item.triggerSummary,
+        whyMatched: item.triggerSummary,
+      }
+    );
+
     await db.insert(schema.outreachDrafts).values({
       id: draftId,
       signalId: item.signalId,
@@ -2879,6 +2967,128 @@ async function enrichManualProspectItem(
       createdAt: now,
       updatedAt: now,
     });
+  }
+
+  return {
+    foundContact: contactsToSave.length > 0,
+    foundEmail: contactsToSave.some((ct) => Boolean(ct.email)),
+  };
+}
+
+export async function advanceManualMultiJob(
+  db: ReturnType<typeof getDb>,
+  env: Bindings,
+  user: typeof schema.users.$inferSelect,
+  jobId: string,
+  rawState: {
+    mode: 'manual_multi';
+    nextIndex?: number;
+    foundContacts?: number;
+    foundEmails?: number;
+    items?: ManualMultiItem[];
+    context: ManualMultiContext;
+  },
+  batchSize = 3
+): Promise<{
+  id: string;
+  status: 'running' | 'completed';
+  stage: string;
+  progress: number;
+  message: string;
+  result?: { success: boolean; ingestedCount: number; foundContacts: number; foundEmails: number; message: string };
+}> {
+  const items = (rawState.items || []) as ManualMultiItem[];
+  const startIdx = rawState.nextIndex || 0;
+  const batchEnd = Math.min(items.length, startIdx + batchSize);
+  let foundContacts = rawState.foundContacts || 0;
+  let foundEmails = rawState.foundEmails || 0;
+
+  for (let i = startIdx; i < batchEnd; i += 1) {
+    if (i > startIdx) await new Promise((r) => setTimeout(r, 150));
+    try {
+      const stats = await enrichManualProspectItem(db, env, user, rawState.context, items[i]);
+      if (stats.foundContact) foundContacts += 1;
+      if (stats.foundEmail) foundEmails += 1;
+    } catch (err) {
+      console.warn(`[ManualMulti] enrich failed for ${items[i]?.companyName}:`, err);
+    }
+  }
+
+  rawState.nextIndex = batchEnd;
+  rawState.foundContacts = foundContacts;
+  rawState.foundEmails = foundEmails;
+
+  const done = rawState.nextIndex >= items.length;
+  if (done) {
+    const finalMsg = `Contact discovery complete: found ${foundContacts} contact${foundContacts === 1 ? '' : 's'} (${foundEmails} verified email${foundEmails === 1 ? '' : 's'}) across ${items.length} lead${items.length === 1 ? '' : 's'}.`;
+    const finalResult = {
+      success: true,
+      ingestedCount: items.length,
+      foundContacts,
+      foundEmails,
+      message: finalMsg,
+    };
+    await db
+      .update(schema.scoutJobs)
+      .set({
+        status: 'completed',
+        stage: 'done',
+        progress: 100,
+        message: finalMsg,
+        stateJson: null,
+        resultJson: JSON.stringify(finalResult),
+        updatedAt: new Date().toISOString(),
+      })
+      .where(eq(schema.scoutJobs.id, jobId));
+    return {
+      id: jobId,
+      status: 'completed',
+      stage: 'done',
+      progress: 100,
+      message: finalMsg,
+      result: finalResult,
+    };
+  }
+
+  const progress = Math.min(95, 10 + Math.round((rawState.nextIndex / Math.max(1, items.length)) * 85));
+  const msg = `Discovering contacts & emails (${rawState.nextIndex}/${items.length} — ${foundEmails} emails found)...`;
+  await db
+    .update(schema.scoutJobs)
+    .set({
+      stage: 'enriching',
+      progress,
+      message: msg,
+      stateJson: JSON.stringify(rawState),
+      updatedAt: new Date().toISOString(),
+    })
+    .where(eq(schema.scoutJobs.id, jobId));
+
+  return {
+    id: jobId,
+    status: 'running',
+    stage: 'enriching',
+    progress,
+    message: msg,
+  };
+}
+
+/**
+ * Runs a manual_multi enrichment job to completion in background execution (e.g. Cloudflare email() waitUntil).
+ */
+export async function drainManualMultiJob(
+  db: ReturnType<typeof getDb>,
+  env: Bindings,
+  user: typeof schema.users.$inferSelect,
+  jobId: string,
+  maxBatches = 25
+): Promise<void> {
+  for (let step = 0; step < maxBatches; step += 1) {
+    const job = await db.query.scoutJobs.findFirst({ where: eq(schema.scoutJobs.id, jobId) });
+    if (!job || job.status !== 'running' || !job.stateJson) break;
+    const rawState = JSON.parse(job.stateJson) as any;
+    if (rawState.mode !== 'manual_multi') break;
+    const res = await advanceManualMultiJob(db, env, user, jobId, rawState, 3);
+    if (res.status === 'completed') break;
   }
 }
 
@@ -3144,14 +3354,18 @@ export async function ingestManualArticleForUser(
 
     // Enrich first 2 immediately so initial cards have contacts right away without tripping Apollo rate limits
     const initialBatch = Math.min(2, multiItems.length);
+    let initialFoundContacts = 0;
+    let initialFoundEmails = 0;
     for (let i = 0; i < initialBatch; i += 1) {
-      if (i > 0) await new Promise((r) => setTimeout(r, 250));
-      await enrichManualProspectItem(db, env, user, ctx, multiItems[i]);
+      if (i > 0) await new Promise((r) => setTimeout(r, 150));
+      const stats = await enrichManualProspectItem(db, env, user, ctx, multiItems[i]);
+      if (stats.foundContact) initialFoundContacts += 1;
+      if (stats.foundEmail) initialFoundEmails += 1;
     }
 
     if (multiItems.length > initialBatch) {
       const jobId = `scout_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-      const msg = `Extracted ${multiItems.length} prospects! Pulling contacts (${initialBatch}/${multiItems.length})...`;
+      const msg = `Extracted ${multiItems.length} prospects! Discovering contacts & emails (${initialBatch}/${multiItems.length})...`;
       await db.insert(schema.scoutJobs).values({
         id: jobId,
         userId: user.id,
@@ -3163,6 +3377,8 @@ export async function ingestManualArticleForUser(
         stateJson: JSON.stringify({
           mode: 'manual_multi',
           nextIndex: initialBatch,
+          foundContacts: initialFoundContacts,
+          foundEmails: initialFoundEmails,
           items: multiItems,
           context: ctx,
         }),
@@ -3229,6 +3445,32 @@ export async function ingestManualArticleForUser(
     env.APOLLO_API_KEY
   );
 
+  // If the article-named person had no verified email in Apollo, also discover a company decision maker with an email
+  let resolvedContacts = resolution.contacts;
+  if (articlePerson && !resolution.contacts.some((ct) => Boolean(ct.email))) {
+    const companyFallback = await resolveSignalContacts(
+      {
+        articlePerson: null,
+        companyName,
+        companyDomain: resolution.contacts[0]?.companyDomain || companyDomain,
+        buyerTitles: buyerRoles.length ? buyerRoles : undefined,
+        industries: [
+          ...buyerIndustries,
+          ...targetIndustries,
+          ...enriched.industryTags.filter((tag) => !SIGNAL_TYPE_TAG.test(tag)),
+        ],
+        locations: apolloLocations(plan.locationLock, plan.geographicFocus.gl),
+      },
+      env.APOLLO_API_KEY
+    );
+    const fallbackWithEmail = companyFallback.contacts.find((ct) => Boolean(ct.email));
+    if (fallbackWithEmail) {
+      const samePerson =
+        fallbackWithEmail.name.trim().toLowerCase() === articlePerson.name.trim().toLowerCase();
+      resolvedContacts = samePerson ? [fallbackWithEmail] : [fallbackWithEmail, ...resolution.contacts];
+    }
+  }
+
   const uniqueSuffix = Math.random().toString(36).substring(2, 8);
   const signalId = `sig_${Date.now()}_${uniqueSuffix}`;
   const draftId = `dr_${Date.now()}_${uniqueSuffix}`;
@@ -3266,9 +3508,9 @@ export async function ingestManualArticleForUser(
     updatedAt: now,
   });
 
-  const primary = resolution.contacts[0];
+  const primary = resolvedContacts[0];
   let primaryContactId: string | null = null;
-  for (const [position, contact] of resolution.contacts.entries()) {
+  for (const [position, contact] of resolvedContacts.entries()) {
     const contactId = `ct_${Date.now()}_${uniqueSuffix}_${position}`;
     if (position === 0) primaryContactId = contactId;
     await db.insert(schema.contacts).values({
@@ -3373,4 +3615,152 @@ signalsRouter.post('/quick-add', async (c) => {
     console.error('[QuickAdd] unhandled error:', message, err);
     return c.json({ success: false, error: message, message }, 500);
   }
+});
+
+// POST /api/signals/enrich-missing - Discover contacts & verified emails for queued leads missing them
+signalsRouter.post('/enrich-missing', async (c) => {
+  if (!c.env?.DB) {
+    return c.json({ success: false, error: 'DB binding missing' }, 500);
+  }
+  const db = getDb(c.env.DB);
+  const user = await getSessionUser(c);
+  if (!user) return authenticationRequired(c);
+
+  let body: { campaignId?: string; signalIds?: string[] } = {};
+  try {
+    body = await c.req.json();
+  } catch {
+    body = {};
+  }
+
+  const targetCampaignId = (body.campaignId || '').trim() || undefined;
+  const queuedSignals = await db.query.signals.findMany({
+    where: and(
+      eq(schema.signals.userId, user.id),
+      eq(schema.signals.status, 'queued'),
+      ...(targetCampaignId ? [eq(schema.signals.campaignId, targetCampaignId)] : [])
+    ),
+    orderBy: [desc(schema.signals.createdAt)],
+    limit: 100,
+    with: {
+      contacts: true,
+    },
+  });
+
+  const allowedIds = body.signalIds?.length ? new Set(body.signalIds) : null;
+  const missingSignals = queuedSignals.filter((sig) => {
+    if (allowedIds && !allowedIds.has(sig.id)) return false;
+    const contacts = sig.contacts || [];
+    const hasEmail = contacts.some((ct) => Boolean((ct.email || '').trim()));
+    return !hasEmail;
+  });
+
+  if (missingSignals.length === 0) {
+    return c.json({
+      success: true,
+      totalCount: 0,
+      message: 'All queued leads already have contacts and emails.',
+    });
+  }
+
+  const asList = (value?: string | null): string[] => {
+    if (!value) return [];
+    try {
+      const parsed = JSON.parse(value);
+      return Array.isArray(parsed) ? parsed.filter((item): item is string => typeof item === 'string') : [];
+    } catch {
+      return [];
+    }
+  };
+
+  const activeCampaign = targetCampaignId
+    ? await db.query.campaigns.findFirst({
+        where: and(eq(schema.campaigns.id, targetCampaignId), eq(schema.campaigns.userId, user.id)),
+      })
+    : null;
+  const target = activeCampaign || user;
+
+  const ctx: ManualMultiContext = {
+    publisher: 'Article',
+    userOrganization: activeCampaign?.organization || user.organization || user.legalBusinessName || undefined,
+    userServices: asList(target.servicesOffered || user.servicesOffered),
+    valueProp: target.valueProp || user.valueProp || undefined,
+    userMission: target.userMission || user.userMission || undefined,
+    userIntent: target.userIntent || user.userIntent || 'sales_client_acquisition',
+    city: target.city || user.city || undefined,
+    buyerIndustries: asList(target.buyerIndustries),
+    targetIndustries: asList(target.targetIndustries),
+    buyerRoles: asList(target.buyerRoles),
+  };
+
+  const items: ManualMultiItem[] = missingSignals.map((sig) => {
+    const existingContact = sig.contacts?.[0];
+    let firstIndustry = '';
+    try {
+      const tags = JSON.parse(sig.industryTags || '[]');
+      if (Array.isArray(tags) && typeof tags[0] === 'string') firstIndustry = tags[0];
+    } catch {
+      firstIndustry = '';
+    }
+    return {
+      signalId: sig.id,
+      companyName: sig.companyName,
+      companyDomain: existingContact?.companyDomain || '',
+      industry: firstIndustry,
+      triggerSummary: sig.triggerSentence || sig.articleSummary || sig.whyMatched || sig.title,
+      signalType: sig.signalType || 'Manual Prospect',
+      decisionMakerName: existingContact?.name || undefined,
+      decisionMakerRole: existingContact?.title || undefined,
+    };
+  });
+
+  const initialBatch = Math.min(2, items.length);
+  let foundContacts = 0;
+  let foundEmails = 0;
+  for (let i = 0; i < initialBatch; i += 1) {
+    if (i > 0) await new Promise((r) => setTimeout(r, 150));
+    const stats = await enrichManualProspectItem(db, c.env, user, ctx, items[i]);
+    if (stats.foundContact) foundContacts += 1;
+    if (stats.foundEmail) foundEmails += 1;
+  }
+
+  if (items.length > initialBatch) {
+    const now = new Date().toISOString();
+    const jobId = `scout_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+    const msg = `Discovering contacts & emails (${initialBatch}/${items.length} — ${foundEmails} emails found)...`;
+    await db.insert(schema.scoutJobs).values({
+      id: jobId,
+      userId: user.id,
+      campaignId: targetCampaignId || null,
+      status: 'running',
+      stage: 'enriching',
+      progress: Math.round((initialBatch / items.length) * 90),
+      message: msg,
+      stateJson: JSON.stringify({
+        mode: 'manual_multi',
+        nextIndex: initialBatch,
+        foundContacts,
+        foundEmails,
+        items,
+        context: ctx,
+      }),
+      createdAt: now,
+      updatedAt: now,
+    });
+    return c.json({
+      success: true,
+      async: true,
+      jobId,
+      totalCount: items.length,
+      message: msg,
+    });
+  }
+
+  return c.json({
+    success: true,
+    totalCount: items.length,
+    foundContacts,
+    foundEmails,
+    message: `Contact discovery complete: found ${foundContacts} contact${foundContacts === 1 ? '' : 's'} (${foundEmails} verified email${foundEmails === 1 ? '' : 's'}) across ${items.length} lead${items.length === 1 ? '' : 's'}.`,
+  });
 });

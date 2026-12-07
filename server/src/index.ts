@@ -6,7 +6,7 @@ import type { Bindings } from './db';
 import { getDb, schema } from './db';
 import { resolveAllowedOrigin } from './cors';
 import { healthRouter } from './routes/health';
-import { signalsRouter, ingestManualArticleForUser } from './routes/signals';
+import { signalsRouter, ingestManualArticleForUser, drainManualMultiJob } from './routes/signals';
 import { userRouter } from './routes/user';
 import { authRouter } from './routes/auth';
 import { onboardingRouter } from './routes/onboarding';
@@ -201,7 +201,7 @@ export default {
   async email(
     message: { to: string; from: string; raw: ReadableStream<Uint8Array> },
     env: Bindings,
-    _ctx: ExecutionContext
+    ctx: ExecutionContext
   ) {
     if (!env?.DB) return;
     const token = extractTokenFromEmailAddress(message.to);
@@ -226,6 +226,16 @@ export default {
         sourceLabel: 'Email Forward',
       });
       console.log('[Email Ingest] result:', JSON.stringify(res));
+      if (res.async && res.jobId) {
+        const drainPromise = drainManualMultiJob(db, env, user, res.jobId).catch((err) => {
+          console.error('[Email Ingest] background contact enrichment failed:', err);
+        });
+        if (ctx && typeof ctx.waitUntil === 'function') {
+          ctx.waitUntil(drainPromise);
+        } else {
+          await drainPromise;
+        }
+      }
     } catch (err) {
       console.error('[Email Ingest] failed:', err);
     }

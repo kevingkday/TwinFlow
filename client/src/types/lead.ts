@@ -146,6 +146,11 @@ export interface ApiDeckResponse {
   signals: ApiSignalItem[];
   demoSignals?: ApiSignalItem[];
   approvedCount?: number;
+  activeEnrichmentJob?: {
+    id: string;
+    message: string;
+    progress: number;
+  } | null;
   user: {
     id: string;
     email: string;
