@@ -191,32 +191,49 @@ export const App: React.FC = () => {
       if (hash === '#contacts') return 'contacts';
       if (hash === '#emails') return 'emails';
       if (hash === '#profile') return 'profile';
+      if (localStorage.getItem('twinflow_session_token')) return 'deck';
     }
     return 'landing';
   });
 
   const handleNavigate = useCallback(
     (view: 'landing' | 'deck' | 'contacts' | 'emails' | 'profile') => {
-      setCurrentView(view);
+      const isSignedIn = Boolean(
+        userProfile ||
+          sessionToken ||
+          (typeof window !== 'undefined' && localStorage.getItem('twinflow_session_token'))
+      );
+      const targetView = view === 'landing' && isSignedIn ? 'deck' : view;
+      setCurrentView(targetView);
       if (typeof window !== 'undefined') {
         window.location.hash =
-          view === 'deck'
+          targetView === 'deck'
             ? '#deck'
-            : view === 'contacts'
+            : targetView === 'contacts'
             ? '#contacts'
-            : view === 'emails'
+            : targetView === 'emails'
             ? '#emails'
-            : view === 'profile'
+            : targetView === 'profile'
             ? '#profile'
             : '';
       }
     },
-    []
+    [userProfile, sessionToken]
   );
 
   const handleLaunchDeck = useCallback(() => {
     handleNavigate('deck');
   }, [handleNavigate]);
+
+  // Redirect signed-in users directly to the campaign / Lead Deck view instead of the landing page
+  useEffect(() => {
+    if (userProfile && currentView === 'landing') {
+      setCurrentView('deck');
+      if (typeof window !== 'undefined' && window.location.hash !== '#deck') {
+        window.location.hash = '#deck';
+      }
+    }
+  }, [userProfile, currentView]);
 
   useEffect(() => {
     const handleHash = () => {
@@ -230,12 +247,20 @@ export const App: React.FC = () => {
       } else if (hash === '#profile') {
         setCurrentView('profile');
       } else if (!hash || hash === '#home') {
-        setCurrentView('landing');
+        const isSignedIn = Boolean(
+          sessionToken || localStorage.getItem('twinflow_session_token')
+        );
+        if (isSignedIn) {
+          setCurrentView('deck');
+          window.location.hash = '#deck';
+        } else {
+          setCurrentView('landing');
+        }
       }
     };
     window.addEventListener('hashchange', handleHash);
     return () => window.removeEventListener('hashchange', handleHash);
-  }, []);
+  }, [sessionToken]);
 
   // Fetch operator profile & CRM connection status
   const fetchUserProfile = useCallback(async () => {

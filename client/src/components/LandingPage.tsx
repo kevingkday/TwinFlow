@@ -60,6 +60,9 @@ export const LandingPage: React.FC<LandingPageProps> = ({
 }) => {
   const [activeFaq, setActiveFaq] = useState<number | null>(null);
   const [copiedMcpUrl, setCopiedMcpUrl] = useState(false);
+  const [demoDeck, setDemoDeck] = useState<LeadCardData[]>(INITIAL_LEADS);
+  const [demoApproved, setDemoApproved] = useState(0);
+  const [demoPassed, setDemoPassed] = useState(0);
   const mcpServerUrl = getTwinFlowMcpUrl();
 
   const handleCopyMcpUrl = () => {
@@ -68,9 +71,30 @@ export const LandingPage: React.FC<LandingPageProps> = ({
     setTimeout(() => setCopiedMcpUrl(false), 1800);
   };
 
-  // Avoid showing "Demo Cleared" prematurely if live deck is empty
-  const demoCleared = leads.length === 0 && (stats.approvedCount + stats.passedCount > 0);
-  const activeDemoLead = demoCleared ? null : (leads[0] || INITIAL_LEADS[0]);
+  // Always use static fictional demo cards in the landing page simulator so live
+  // user leads/contacts can never be exposed on the public homepage.
+  const activeDemoLead = demoDeck[0] || null;
+
+  const handleDemoSwipe = (action: SwipeAction) => {
+    setDemoDeck((prev) => prev.slice(1));
+    if (action === 'approve') {
+      setDemoApproved((c) => c + 1);
+    } else if (action === 'pass') {
+      setDemoPassed((c) => c + 1);
+    }
+  };
+
+  const handleDemoReset = () => {
+    setDemoDeck(INITIAL_LEADS);
+    setDemoApproved(0);
+    setDemoPassed(0);
+  };
+
+  // Preserve props compatibility without leaking live deck state into the public demo
+  void leads;
+  void onSwipe;
+  void onReset;
+  void stats;
 
   const toggleFaq = (index: number) => {
     setActiveFaq(activeFaq === index ? null : index);
@@ -323,7 +347,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
               <div className="w-full flex flex-col items-center">
                 {/* Embedded Card Container */}
                 <div className="relative w-full max-w-4xl mb-4">
-                  {leads[1] && (
+                  {demoDeck[1] && (
                     <div
                       className="absolute inset-0 w-full rounded-2xl bg-slate-100 border border-slate-200 opacity-60 scale-[0.98] translate-y-3.5 pointer-events-none transition-all duration-300 shadow-xs"
                       aria-hidden="true"
@@ -334,7 +358,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                     key={activeDemoLead.id}
                     lead={activeDemoLead}
                     isFront={true}
-                    onSwipe={onSwipe}
+                    onSwipe={handleDemoSwipe}
                     onOpenPitchEditor={onOpenPitchEditor}
                     onOpenBranchOut={onOpenBranchOut}
                   />
@@ -343,12 +367,13 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 {/* Demo Action Buttons */}
                 <div className="w-full max-w-4xl mt-3">
                   <ActionControls
-                    onAction={onSwipe}
+                    onAction={handleDemoSwipe}
                     onEditPitch={() => onOpenPitchEditor(activeDemoLead)}
                     disabled={false}
-                    creditBalance={stats.creditsRemaining}
+                    creditBalance={500}
                     onUpgradePrompt={onOpenUpgrade}
                     isCrmConnected={isCrmConnected}
+                    isDemo={true}
                     onOpenCrmSettings={onOpenCrmSettings}
                   />
                 </div>
@@ -366,7 +391,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                 <div className="flex flex-col sm:flex-row items-center gap-3">
                   <button
                     type="button"
-                    onClick={onReset}
+                    onClick={handleDemoReset}
                     className="flex items-center gap-2 px-4 py-2.5 rounded-xl bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 text-xs font-semibold transition-all active:scale-95 shadow-2xs"
                   >
                     <RotateCcw className="w-3.5 h-3.5 text-slate-500" />
@@ -388,11 +413,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
             <div className="mt-6 flex items-center justify-between w-full max-w-4xl px-4 py-2.5 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-600">
               <span className="flex items-center gap-1.5">
                 <Flame className="w-3.5 h-3.5 text-blue-600" />
-                <span>Reviewed: <strong className="text-slate-900">{stats.approvedCount + stats.passedCount}</strong></span>
+                <span>Reviewed: <strong className="text-slate-900">{demoApproved + demoPassed}</strong></span>
               </span>
               <span className="flex items-center gap-1.5">
                 <Trophy className="w-3.5 h-3.5 text-emerald-600" />
-                <span>Approved: <strong className="text-slate-900">{stats.approvedCount}</strong></span>
+                <span>Approved: <strong className="text-slate-900">{demoApproved}</strong></span>
               </span>
               <button
                 type="button"

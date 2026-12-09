@@ -88,20 +88,22 @@ export const Header: React.FC<HeaderProps> = ({
 
   const renderNavButtons = (isMobile = false) => (
     <>
-      <button
-        type="button"
-        onClick={() => onNavigate?.('landing')}
-        className={`${
-          isMobile ? 'flex-1 min-w-max justify-center' : ''
-        } flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap ${
-          currentView === 'landing'
-            ? 'bg-white text-slate-900 shadow-xs font-semibold'
-            : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
-        }`}
-      >
-        <Home className="w-3.5 h-3.5 shrink-0" />
-        <span>Home</span>
-      </button>
+      {!user && (
+        <button
+          type="button"
+          onClick={() => onNavigate?.('landing')}
+          className={`${
+            isMobile ? 'flex-1 min-w-max justify-center' : ''
+          } flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-medium transition-all cursor-pointer whitespace-nowrap ${
+            currentView === 'landing'
+              ? 'bg-white text-slate-900 shadow-xs font-semibold'
+              : 'text-slate-600 hover:text-slate-900 hover:bg-slate-200/60'
+          }`}
+        >
+          <Home className="w-3.5 h-3.5 shrink-0" />
+          <span>Home</span>
+        </button>
+      )}
       <button
         type="button"
         onClick={() => onNavigate?.('deck')}
@@ -191,9 +193,9 @@ export const Header: React.FC<HeaderProps> = ({
         <div className="flex items-center gap-3 sm:gap-6 shrink-0">
           <button
             type="button"
-            onClick={() => onNavigate?.('landing')}
+            onClick={() => onNavigate?.(user ? 'deck' : 'landing')}
             className="flex items-center gap-2 sm:gap-2.5 text-left group focus:outline-none cursor-pointer shrink-0"
-            title="TwinFlow Home"
+            title={user ? 'TwinFlow Lead Deck' : 'TwinFlow Home'}
           >
             <div className="flex items-center justify-center w-8 h-8 rounded-lg bg-blue-600 text-white font-bold text-sm shadow-xs group-hover:bg-blue-700 transition-all">
               <Zap className="w-4 h-4 text-white" />
