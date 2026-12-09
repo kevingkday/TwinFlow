@@ -224,11 +224,11 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       </div>
 
                       <h2 className="text-[15px] font-bold text-slate-900 leading-snug mb-1.5">
-                        Fresh Prep expands Vancouver production facility
+                        Northline Foods expands Vancouver production facility
                       </h2>
                       <p className="text-xs text-slate-500 leading-relaxed">
-                        Meal-kit company signs 45,000 sq ft lease in Mount Pleasant to double
-                        regional fulfillment capacity.
+                        Regional food producer signs 45,000 sq ft lease in Mount Pleasant to double
+                        fulfillment capacity.
                       </p>
                     </div>
 
@@ -246,14 +246,14 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                       <div className="flex items-center justify-between gap-3">
                         <div className="flex items-center gap-3 min-w-0">
                           <div className="w-9 h-9 rounded-full bg-slate-900 text-white text-xs font-semibold flex items-center justify-center shrink-0">
-                            BH
+                            MC
                           </div>
                           <div className="min-w-0">
                             <div className="text-sm font-semibold text-slate-900 truncate">
-                              Becky Hurlbert
+                              Maya Chen
                             </div>
                             <div className="text-xs text-slate-500 truncate">
-                              VP of Operations · Fresh Prep
+                              VP of Operations · Northline Foods
                             </div>
                           </div>
                         </div>
@@ -270,7 +270,7 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                           <div className="flex items-center gap-1.5 text-slate-500 min-w-0">
                             <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
                             <span className="font-mono text-slate-700 truncate">
-                              becky@freshprep.ca
+                              maya@northlinefoods.example
                             </span>
                           </div>
                           <span className="font-mono text-[10px] uppercase tracking-wider text-blue-600 font-semibold shrink-0">
@@ -283,9 +283,10 @@ export const LandingPage: React.FC<LandingPageProps> = ({
                         </div>
 
                         <p className="text-xs text-slate-600 leading-relaxed">
-                          Hi Becky — saw the news about Fresh Prep&apos;s new Vancouver production
-                          space. As you double fulfillment capacity this quarter, happy to share a
-                          quick look at how we help ops teams streamline new-site vendor rollout.
+                          Hi Maya — saw the news about Northline Foods&apos; new Vancouver
+                          production space. As you double fulfillment capacity this quarter, happy
+                          to share a quick look at how we help ops teams streamline new-site vendor
+                          rollout.
                         </p>
                       </div>
                     </div>
