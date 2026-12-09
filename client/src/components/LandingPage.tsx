@@ -4,8 +4,8 @@ import {
   Radio,
   Sparkles,
   ArrowRight,
+  ArrowDown,
   CheckCircle2,
-  TrendingUp,
   ShieldCheck,
   Mail,
   Network,
@@ -16,7 +16,6 @@ import {
   ChevronRight,
   ChevronDown,
   Layers,
-  MousePointerClick,
   Database,
   DollarSign,
   Copy,
@@ -90,105 +89,209 @@ export const LandingPage: React.FC<LandingPageProps> = ({
         {/* =========================================================================
             HERO SECTION
            ========================================================================= */}
-        <section className="pt-12 pb-16 sm:pt-20 sm:pb-24 px-4 sm:px-6 max-w-7xl mx-auto w-full text-center flex flex-col items-center">
-          {/* Eyebrow Pill */}
-          <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full bg-blue-50 border border-blue-200 text-blue-700 text-xs font-semibold mb-6 shadow-2xs">
-            <span className="w-2 h-2 rounded-full bg-blue-600" />
-            <span>Autonomous Market Signal Intelligence</span>
-            <span className="text-slate-300">•</span>
-            <span className="text-slate-600 font-medium">Zero Stale Leads</span>
-          </div>
+        <section className="relative overflow-hidden w-full">
+          {/* Subtle architectural dot-grid texture behind hero only */}
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-0 opacity-40"
+            style={{
+              backgroundImage: 'radial-gradient(#94A3B8 1px, transparent 1px)',
+              backgroundSize: '20px 20px',
+              maskImage: 'linear-gradient(to bottom, rgba(0, 0, 0, 0.9) 65%, transparent 100%)',
+              WebkitMaskImage: 'linear-gradient(to bottom, rgba(0, 0, 0, 0.9) 65%, transparent 100%)',
+            }}
+          />
 
-          {/* Main Headline */}
-          <h1 className="text-3xl sm:text-5xl lg:text-6xl font-extrabold text-slate-900 font-display tracking-tight max-w-4xl leading-[1.15] mb-6">
-            Turn Breaking Market Catalysts into{' '}
-            <span className="text-blue-600">
-              High-Converting Pipeline
-            </span>{' '}
-            in Seconds.
-          </h1>
+          <div className="relative pt-12 pb-16 sm:pt-20 sm:pb-24 px-4 sm:px-6 max-w-7xl mx-auto w-full">
+            <div className="grid grid-cols-1 lg:grid-cols-12 gap-12 items-center">
+              {/* Left Column: Editorial Copy & Actions */}
+              <div className="lg:col-span-7 text-left">
+                {/* Editorial Eyebrow */}
+                <div className="inline-flex items-center gap-3 mb-6">
+                  <span className="relative flex h-2 w-2" aria-hidden="true">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-emerald-500 opacity-60" />
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-emerald-600" />
+                  </span>
+                  <span className="font-mono text-[11px] font-semibold uppercase tracking-[0.16em] text-slate-600">
+                    Signal-Based Outreach
+                  </span>
+                  <span className="h-px w-8 bg-slate-300" aria-hidden="true" />
+                </div>
 
-          {/* Subtitle */}
-          <p className="text-base sm:text-lg text-slate-600 max-w-2xl leading-relaxed mb-8">
-            Stop cold emailing stale databases. TwinFlow's AI monitors live regional business news,
-            detects high-intent expansion events, enriches verified executive decision-makers, and drafts
-            bespoke outbound pitches ready to push into your CRM with a single swipe.
-          </p>
+                {/* Main Headline */}
+                <h1 className="text-4xl sm:text-5xl lg:text-[3.5rem] font-extrabold text-slate-900 font-display tracking-tight leading-[1.08] mb-6">
+                  <span className="block">
+                    Find companies{' '}
+                    <span className="relative inline-block">
+                      making moves.
+                      <span
+                        aria-hidden="true"
+                        className="absolute left-0 right-0 bottom-0.5 sm:bottom-1 h-[2px] bg-blue-600/80 rounded-full"
+                      />
+                    </span>
+                  </span>
+                  <span className="block font-semibold text-slate-900/85 mt-1">
+                    Email the people behind them.
+                  </span>
+                </h1>
 
-          {/* Primary CTA Buttons */}
-          <div className="flex flex-col sm:flex-row items-center justify-center gap-3 w-full max-w-md mb-12">
-            {user ? (
-              <button
-                type="button"
-                onClick={onLaunchDeck}
-                className="w-full sm:w-auto px-6 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white font-semibold text-sm transition-all shadow-xs flex items-center justify-center gap-2"
-              >
-                <Zap className="w-4 h-4 text-white fill-white" />
-                <span>Launch Lead Deck</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            ) : (
-              <button
-                type="button"
-                onClick={() => onOpenAuth('signup')}
-                className="w-full sm:w-auto px-6 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white font-semibold text-sm transition-all shadow-xs flex items-center justify-center gap-2"
-              >
-                <Sparkles className="w-4 h-4 text-blue-200" />
-                <span>Get Started Free (+500 Credits)</span>
-                <ArrowRight className="w-4 h-4" />
-              </button>
-            )}
+                {/* Subheadline */}
+                <p className="text-base sm:text-lg text-slate-600 max-w-xl leading-relaxed mb-8">
+                  TwinFlow tracks local and industry business news, finds the decision-makers
+                  involved, and drafts a short, human email you can send in seconds.
+                </p>
 
-            <button
-              type="button"
-              onClick={() => scrollToSection('demo-section')}
-              className="w-full sm:w-auto px-6 py-3 rounded-xl bg-white hover:bg-slate-100 border border-slate-300 text-slate-700 font-semibold text-sm transition-all shadow-xs flex items-center justify-center gap-2"
-            >
-              <MousePointerClick className="w-4 h-4 text-blue-600" />
-              <span>Try Interactive Demo</span>
-            </button>
-          </div>
+                {/* Primary CTA + Secondary Ghost Link */}
+                <div className="flex flex-col sm:flex-row sm:items-center gap-4 sm:gap-6">
+                  {user ? (
+                    <button
+                      type="button"
+                      onClick={onLaunchDeck}
+                      className="w-full sm:w-auto px-6 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white font-semibold text-sm transition-all shadow-xs flex items-center justify-center gap-2"
+                    >
+                      <Zap className="w-4 h-4 text-white fill-white" />
+                      <span>Launch Lead Deck</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onOpenAuth('signup')}
+                      className="w-full sm:w-auto px-6 py-3 rounded-xl bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white font-semibold text-sm transition-all shadow-xs flex items-center justify-center gap-2"
+                    >
+                      <Zap className="w-4 h-4 text-white fill-white" />
+                      <span>Launch Lead Deck</span>
+                      <ArrowRight className="w-4 h-4" />
+                    </button>
+                  )}
 
-          {/* Trust Highlights Grid */}
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4 w-full max-w-4xl text-left">
-            <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs">
-              <div className="flex items-center gap-2 text-emerald-700 text-xs font-bold mb-1">
-                <TrendingUp className="w-4 h-4" />
-                <span>Real-Time Catalysts</span>
+                  <button
+                    type="button"
+                    onClick={() => scrollToSection('demo-section')}
+                    className="group inline-flex items-center justify-center sm:justify-start gap-2 py-2.5 text-sm font-semibold text-slate-700 hover:text-slate-900 transition-colors"
+                  >
+                    <span className="border-b border-slate-300 group-hover:border-slate-900 pb-0.5 transition-colors">
+                      Try Interactive Demo
+                    </span>
+                    <ArrowDown className="w-4 h-4 text-slate-400 group-hover:text-slate-900 group-hover:translate-y-0.5 transition-all" />
+                  </button>
+                </div>
+
+                {/* Compact 3-Item Horizontal Proof Strip */}
+                <div className="mt-10 pt-6 border-t border-slate-200/90 flex flex-col sm:flex-row sm:items-center gap-2.5 sm:gap-0 sm:divide-x sm:divide-slate-200 text-xs sm:text-[13px] font-medium text-slate-600">
+                  <div className="flex items-center gap-2 sm:pr-4">
+                    <span className="w-1.5 h-1.5 rounded-full bg-blue-600 shrink-0" aria-hidden="true" />
+                    <span>Live business news</span>
+                  </div>
+                  <div className="flex items-center gap-2 sm:px-4">
+                    <span className="w-1.5 h-1.5 rounded-full bg-blue-600 shrink-0" aria-hidden="true" />
+                    <span>Verified decision-makers</span>
+                  </div>
+                  <div className="flex items-center gap-2 sm:pl-4">
+                    <span className="w-1.5 h-1.5 rounded-full bg-blue-600 shrink-0" aria-hidden="true" />
+                    <span>2-sentence human drafts</span>
+                  </div>
+                </div>
               </div>
-              <p className="text-[11px] text-slate-500 leading-normal">
-                Expansions, hires, funding rounds & contracts surfaced hours after happening.
-              </p>
-            </div>
 
-            <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs">
-              <div className="flex items-center gap-2 text-blue-700 text-xs font-bold mb-1">
-                <ShieldCheck className="w-4 h-4" />
-                <span>Verified Dossiers</span>
-              </div>
-              <p className="text-[11px] text-slate-500 leading-normal">
-                Direct executive emails and LinkedIn profiles auto-matched to the catalyst.
-              </p>
-            </div>
+              {/* Right Column: Tactile "Signal → Email" Visual Preview Card */}
+              <div className="lg:col-span-5">
+                <div className="relative">
+                  {/* Subtle stacked paper offset */}
+                  <div
+                    aria-hidden="true"
+                    className="absolute inset-0 translate-x-2 translate-y-2 rounded-2xl bg-white/80 border border-slate-200/90"
+                  />
 
-            <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs">
-              <div className="flex items-center gap-2 text-indigo-700 text-xs font-bold mb-1">
-                <Mail className="w-4 h-4" />
-                <span>Contextual Pitches</span>
-              </div>
-              <p className="text-[11px] text-slate-500 leading-normal">
-                AI drafts personalized outreach referencing the exact article hook.
-              </p>
-            </div>
+                  {/* Main Preview Card */}
+                  <div className="relative rounded-2xl bg-white border border-slate-200 shadow-sm overflow-hidden text-left">
+                    {/* Top Half: The Signal */}
+                    <div className="p-5">
+                      <div className="flex items-center justify-between gap-2 mb-2.5">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="inline-flex items-center gap-1.5 font-mono text-[10px] font-semibold uppercase tracking-wider text-slate-500">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-500" />
+                            Signal
+                          </span>
+                          <span className="text-slate-300">/</span>
+                          <span className="text-[11px] font-medium text-slate-600 truncate">
+                            Business in Vancouver
+                          </span>
+                        </div>
+                        <span className="font-mono text-[11px] text-slate-400 shrink-0">
+                          2h ago
+                        </span>
+                      </div>
 
-            <div className="p-4 rounded-2xl bg-white border border-slate-200 shadow-xs">
-              <div className="flex items-center gap-2 text-amber-700 text-xs font-bold mb-1">
-                <Database className="w-4 h-4" />
-                <span>1-Click CRM Sync</span>
+                      <h2 className="text-[15px] font-bold text-slate-900 leading-snug mb-1.5">
+                        Fresh Prep expands Vancouver production facility
+                      </h2>
+                      <p className="text-xs text-slate-500 leading-relaxed">
+                        Meal-kit company signs 45,000 sq ft lease in Mount Pleasant to double
+                        regional fulfillment capacity.
+                      </p>
+                    </div>
+
+                    {/* Connector */}
+                    <div className="relative flex items-center justify-center py-2.5 px-5 bg-slate-50 border-y border-slate-200/80">
+                      <div className="inline-flex items-center gap-1.5 font-mono text-[11px] font-medium text-slate-500">
+                        <ArrowDown className="w-3.5 h-3.5 text-blue-600" />
+                        <span>Matched in 4s</span>
+                      </div>
+                    </div>
+
+                    {/* Bottom Half: The Outreach */}
+                    <div className="p-5 space-y-4">
+                      {/* Extracted Contact Row */}
+                      <div className="flex items-center justify-between gap-3">
+                        <div className="flex items-center gap-3 min-w-0">
+                          <div className="w-9 h-9 rounded-full bg-slate-900 text-white text-xs font-semibold flex items-center justify-center shrink-0">
+                            BH
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-sm font-semibold text-slate-900 truncate">
+                              Becky Hurlbert
+                            </div>
+                            <div className="text-xs text-slate-500 truncate">
+                              VP of Operations · Fresh Prep
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-emerald-50 border border-emerald-200/80 text-[11px] font-medium text-emerald-700 shrink-0">
+                          <Check className="w-3 h-3" />
+                          <span>Verified</span>
+                        </div>
+                      </div>
+
+                      {/* Email Draft Preview */}
+                      <div className="rounded-xl bg-slate-50 border border-slate-200/80 p-3.5 space-y-2">
+                        <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200/70 text-[11px]">
+                          <div className="flex items-center gap-1.5 text-slate-500 min-w-0">
+                            <Mail className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                            <span className="font-mono text-slate-700 truncate">
+                              becky@freshprep.ca
+                            </span>
+                          </div>
+                          <span className="font-mono text-[10px] uppercase tracking-wider text-blue-600 font-semibold shrink-0">
+                            Ready
+                          </span>
+                        </div>
+
+                        <div className="text-[11px] font-semibold text-slate-800">
+                          Subject: Congrats on the Mount Pleasant facility
+                        </div>
+
+                        <p className="text-xs text-slate-600 leading-relaxed">
+                          Hi Becky — saw the news about Fresh Prep&apos;s new Vancouver production
+                          space. As you double fulfillment capacity this quarter, happy to share a
+                          quick look at how we help ops teams streamline new-site vendor rollout.
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                </div>
               </div>
-              <p className="text-[11px] text-slate-500 leading-normal">
-                Pushes leads directly into your dedicated CRM workspace with full context.
-              </p>
             </div>
           </div>
         </section>
