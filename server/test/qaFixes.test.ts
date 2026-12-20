@@ -632,4 +632,29 @@ describe('QA fixes: profiles, keywords, scoring, drafts, demo separation, and cr
     expect(saved).toBeTruthy();
     expect(saved.ghlContactId).toBeNull();
   });
+
+  it('Refuses to hallucinate a lead when a manual URL cannot be scraped and no text is provided', async () => {
+    const { env, auth } = createEnv();
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async () => new Response('Forbidden', { status: 403 })) as typeof fetch;
+    try {
+      const res = await app.request(
+        '/api/signals/quick-add',
+        {
+          method: 'POST',
+          headers: auth,
+          body: JSON.stringify({
+            url: 'https://blocked-publisher.example.com/paywalled-article',
+          }),
+        },
+        env
+      );
+      expect(res.status).toBe(400);
+      const body = await res.json();
+      expect(body.success).toBe(false);
+      expect(body.message).toContain('Could not read article content');
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
 });

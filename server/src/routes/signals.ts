@@ -13,6 +13,7 @@ import {
   triageCandidates,
   adaptPitchForContact,
   hardRejectReason,
+  isPlaceholderCompanyName,
 } from '../services/llmEnricher';
 import { generateAlgorithmicQueryPlan, generateCandidateQueries, inferGoogleCountry, type LocationLock } from '../services/aiQueryPlanner';
 import { generateCustomerModel, type CustomerModel } from '../services/customerModel';
@@ -3263,6 +3264,8 @@ export async function ingestManualArticleForUser(
   }
 
   let crawledMarkdown = rawText;
+  let crawledTitle = '';
+  let crawledPublishedAt: string | null = null;
   let publisher = input.sourceLabel || 'Manual Share';
   let resolvedUrl = cleanUrl;
   if (cleanUrl) {
@@ -3272,9 +3275,31 @@ export async function ingestManualArticleForUser(
     } catch {
       // keep default publisher
     }
-    const crawled = await crawlArticle(cleanUrl, env.FIRECRAWL_API_KEY, rawText);
-    if (crawled.markdown && crawled.markdown.trim().length > rawText.length) {
-      crawledMarkdown = crawled.markdown;
+    // If the user explicitly pasted article text (>= 40 chars), trust their pasted text instead of overwriting it with a scrape.
+    if (rawText.length < 40) {
+      const crawled = await crawlArticle(cleanUrl, env.FIRECRAWL_API_KEY, rawText, {
+        firecrawlTimeoutMs: 15000,
+        directTimeoutMs: 10000,
+        jinaTimeoutMs: 12000,
+        useJinaFallback: true,
+      });
+      if (crawled.success && crawled.markdown && crawled.markdown.trim().length > rawText.length) {
+        crawledMarkdown = crawled.markdown.trim();
+      }
+      if (crawled.success && crawled.title) {
+        crawledTitle = crawled.title.trim();
+      }
+      if (crawled.success && crawled.publishedAt) {
+        crawledPublishedAt = crawled.publishedAt;
+      }
+
+      // Never silently fabricate a fake lead if scraping failed and the user did not paste article text.
+      if (!crawled.success) {
+        return {
+          success: false,
+          message: `Could not read article content from ${publisher} (the site may be paywalled or blocking automated readers). Please paste the article text into the optional text box and try again.`,
+        };
+      }
     }
   }
 
@@ -3282,9 +3307,10 @@ export async function ingestManualArticleForUser(
     .split(/\r?\n/)
     .map((l) => l.replace(/^#+\s*/, '').trim())
     .find((l) => l.length >= 12 && l.length <= 180);
-  const articleTitle = rawTitle || firstHeadingLine || `Shared article from ${publisher}`;
+  const articleTitle = rawTitle || crawledTitle || firstHeadingLine || `Shared article from ${publisher}`;
   const articleBody = crawledMarkdown || articleTitle;
   const now = new Date().toISOString();
+  const articlePublishedAt = crawledPublishedAt || now;
 
   // Manually added articles bypass Jev & relevance judge since the user already selected them.
   // Extract ALL prospects from the article (1 for standard articles, N for lists/backgrounders like 44-company announcements).
@@ -3320,7 +3346,7 @@ export async function ingestManualArticleForUser(
         parentSignalId: null,
         title: `${p.companyName} — ${articleTitle}`,
         sourceUrl: resolvedUrl ? `${resolvedUrl}#${slug}` : `manual://${signalId}`,
-        publishedAt: now,
+        publishedAt: articlePublishedAt,
         companyName: p.companyName,
         signalType: p.signalType || 'Manual Prospect',
         industryTags: JSON.stringify(p.industry ? [p.industry] : []),
@@ -3432,32 +3458,37 @@ export async function ingestManualArticleForUser(
     userIntent
   );
 
-  const companyName = (enriched.companyName || '').trim() || 'Shared Prospect';
-  const companyDomain = usableCompanyDomain(enriched.companyDomain);
+  const rawCompanyName = (enriched.companyName || '').trim();
+  const companyName = isPlaceholderCompanyName(rawCompanyName) ? 'Shared Prospect' : rawCompanyName;
+  const hasRealCompany = !isPlaceholderCompanyName(rawCompanyName);
+  const companyDomain = hasRealCompany ? usableCompanyDomain(enriched.companyDomain) : '';
   const articlePerson =
     enriched.decisionMaker?.name && !isNonBuyerRole(enriched.decisionMaker.role || '')
       ? { name: enriched.decisionMaker.name, role: enriched.decisionMaker.role || '' }
       : null;
 
-  const resolution = await resolveSignalContacts(
-    {
-      articlePerson,
-      companyName,
-      companyDomain,
-      buyerTitles: buyerRoles.length ? buyerRoles : undefined,
-      industries: [
-        ...buyerIndustries,
-        ...targetIndustries,
-        ...enriched.industryTags.filter((tag) => !SIGNAL_TYPE_TAG.test(tag)),
-      ],
-      locations: apolloLocations(plan.locationLock, plan.geographicFocus.gl),
-    },
-    env.APOLLO_API_KEY
-  );
+  // Never query Apollo with a placeholder company name (e.g. "Company name") — that returns unrelated random contacts.
+  const resolution = hasRealCompany
+    ? await resolveSignalContacts(
+        {
+          articlePerson,
+          companyName,
+          companyDomain,
+          buyerTitles: buyerRoles.length ? buyerRoles : undefined,
+          industries: [
+            ...buyerIndustries,
+            ...targetIndustries,
+            ...enriched.industryTags.filter((tag) => !SIGNAL_TYPE_TAG.test(tag)),
+          ],
+          locations: apolloLocations(plan.locationLock, plan.geographicFocus.gl),
+        },
+        env.APOLLO_API_KEY
+      )
+    : { contacts: [], diagnostics: [] };
 
   // If the article-named person had no verified email in Apollo, also discover a company decision maker with an email
   let resolvedContacts = resolution.contacts;
-  if (articlePerson && !resolution.contacts.some((ct) => Boolean(ct.email))) {
+  if (hasRealCompany && articlePerson && !resolution.contacts.some((ct) => Boolean(ct.email))) {
     const companyFallback = await resolveSignalContacts(
       {
         articlePerson: null,
@@ -3502,7 +3533,7 @@ export async function ingestManualArticleForUser(
     parentSignalId: null,
     title: articleTitle,
     sourceUrl: resolvedUrl || `manual://${signalId}`,
-    publishedAt: now,
+    publishedAt: articlePublishedAt,
     companyName,
     signalType: enriched.signalType || 'Manual Prospect',
     industryTags: JSON.stringify(enriched.industryTags || []),

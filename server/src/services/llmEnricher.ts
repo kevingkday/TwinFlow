@@ -846,6 +846,22 @@ export interface ExtractedProspectItem {
   decisionMakerRole?: string;
 }
 
+export function isPlaceholderCompanyName(name?: string | null): boolean {
+  const cleaned = (name || '').trim().toLowerCase();
+  if (!cleaned || cleaned.length < 2) return true;
+  if (
+    /^(company\s*name|unknown\s*company|unnamed\s*company|the\s*company|shared\s*prospect|prospect\s*company|target\s*company|n\/a|none|unknown|withheld|confidential|article\s*overview|untitled)(\s*\(.*\))?$/i.test(
+      cleaned
+    )
+  ) {
+    return true;
+  }
+  if (/\bcompany\s*name\b|\(withheld\)|\bplaceholder\b/i.test(cleaned)) {
+    return true;
+  }
+  return false;
+}
+
 /**
  * Extracts ALL operating companies listed as prospects/recipients/subjects in an
  * article (handles both single-company stories and 40+ company backgrounders/lists).
@@ -951,7 +967,7 @@ Respond with JSON: { "prospects": [ { "c": "Company Name", "l": "City, Prov/Stat
               decisionMakerRole: verifiedPerson && rawRole ? rawRole : undefined,
             };
           })
-          .filter((item) => item.companyName.length >= 2);
+          .filter((item) => item.companyName.length >= 2 && !isPlaceholderCompanyName(item.companyName));
       } catch (err) {
         console.warn('[ExtractProspects] chunk failed:', err instanceof Error ? err.message : String(err));
         return [];
