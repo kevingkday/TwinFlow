@@ -131,7 +131,7 @@ export async function crawlArticle(
       const timer = setTimeout(() => controller.abort(), firecrawlTimeoutMs);
       let response: Response;
       try {
-        response = await fetch('https://api.firecrawl.dev/v1/scrape', {
+        response = await fetch('https://api.firecrawl.dev/v2/scrape', {
           method: 'POST',
           headers: {
             Authorization: `Bearer ${cleanKey}`,
