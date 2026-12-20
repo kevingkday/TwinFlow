@@ -1808,9 +1808,9 @@ signalsRouter.post('/:id/enrich-contact', async (c) => {
  *
  * Approval Workflow:
  * - Verifies user has at least 10 credits.
+ * - Saves the approved lead/contact locally by updating signals.status to 'approved' and outreach_drafts.status to 'queued'.
+ * - Optionally calls ghl.upsertContact and ghl.createNote (and optional opportunity) if the user has connected GoHighLevel.
  * - Debits 10 credits from users.credit_balance and logs to credit_transactions.
- * - Calls ghl.upsertContact and ghl.createNote (and optional opportunity) to push lead into GHL.
- * - Updates signals.status to 'approved' and outreach_drafts.status to 'queued'.
  * - Increments streak & awards gamified points.
  *
  * Pass Workflow:
@@ -1852,9 +1852,10 @@ export async function triageSignalForUser(
         totalPoints: number;
       };
       ghl?: {
-        contactId: string;
+        contactId?: string;
         synced: boolean;
         mock?: boolean;
+        error?: string;
       };
       creditsDeducted?: number;
       pointsAwarded?: number;
@@ -1878,24 +1879,7 @@ export async function triageSignalForUser(
   const now = new Date().toISOString();
 
   if (action === 'approve') {
-    // 1. Verify user has active HighLevel connection (OAuth or Private Integration Token)
-    const creds = await resolveUserGhlCredentials(db, currentUser, env);
-    if (creds.authMethod === 'mock' || !creds.token || creds.token.length <= 10 || creds.token.includes('your_')) {
-      return {
-        success: false,
-        status: 400,
-        crmNotConnected: true,
-        error: 'GoHighLevel CRM connection required. Please connect your HighLevel account or configure your private token in CRM Settings before approving leads.',
-        user: {
-          id: currentUser.id,
-          creditBalance: currentUser.creditBalance,
-          streakCount: currentUser.streakCount,
-          totalPoints: currentUser.totalPoints,
-        },
-      };
-    }
-
-    // 2. Verify user has enough credits
+    // 1. Verify user has enough credits
     if (currentUser.creditBalance < APPROVAL_CREDIT_COST) {
       return {
         success: false,
@@ -1911,7 +1895,7 @@ export async function triageSignalForUser(
       };
     }
 
-    // 3. Prepare contact & draft information
+    // 2. Prepare contact & draft information
     const primaryContact = existingSignal.contacts?.[0];
     const primaryDraft = existingSignal.outreachDrafts?.[0];
 
@@ -1922,51 +1906,52 @@ export async function triageSignalForUser(
     const email = primaryContact?.email || null;
     const companyName = existingSignal.companyName;
 
-    // 4. Push to CRM (User's subaccount + OAuth or Private Integration Token)
-    const subaccountId = creds.locationId || currentUser.ghlSubaccountId || env?.GHL_LOCATION_ID || 'y3KLRBUZzf2t45o7rzp9';
-    const userGhlKey = creds.token;
+    // 3. Optional CRM sync: push to HighLevel if connected, otherwise save locally only
+    const creds = await resolveUserGhlCredentials(db, currentUser, env);
+    const hasGhlConnection =
+      creds.authMethod !== 'mock' &&
+      Boolean(creds.token) &&
+      creds.token.length > 10 &&
+      !creds.token.includes('your_');
 
-    const ghlContact = await upsertContact(
-      subaccountId,
-      {
-        firstName,
-        lastName,
-        email,
-        companyName,
-        sourceUrl: existingSignal.sourceUrl,
-        signalTitle: existingSignal.title,
-        tags: ['twinflow-signal', existingSignal.signalType],
-      },
-      userGhlKey
-    );
+    let ghlResult: { contactId?: string; synced: boolean; mock?: boolean; error?: string } = {
+      synced: false,
+    };
 
-    if (!ghlContact.success) {
-      return {
-        success: false,
-        status: 400,
-        error: ghlContact.error || 'Failed to sync lead to CRM.',
-        user: {
-          id: currentUser.id,
-          creditBalance: currentUser.creditBalance,
-          streakCount: currentUser.streakCount,
-          totalPoints: currentUser.totalPoints,
-        },
-      };
-    }
+    if (hasGhlConnection) {
+      try {
+        const subaccountId =
+          creds.locationId || currentUser.ghlSubaccountId || env?.GHL_LOCATION_ID || 'y3KLRBUZzf2t45o7rzp9';
+        const userGhlKey = creds.token;
 
-    // Format comprehensive intelligence note for GHL
-    let bulletsFormatted = '';
-    try {
-      const bullets = JSON.parse(existingSignal.summaryBullets) as string[];
-      bulletsFormatted = bullets.map((b, i) => `${i + 1}. ${b}`).join('\n');
-    } catch {
-      bulletsFormatted = existingSignal.summaryBullets;
-    }
+        const ghlContact = await upsertContact(
+          subaccountId,
+          {
+            firstName,
+            lastName,
+            email,
+            companyName,
+            sourceUrl: existingSignal.sourceUrl,
+            signalTitle: existingSignal.title,
+            tags: ['twinflow-signal', existingSignal.signalType],
+          },
+          userGhlKey
+        );
 
-    const finalSubject = customSubject || primaryDraft?.subject || `Re: ${existingSignal.title}`;
-    const finalBody = customBody || primaryDraft?.body || '';
+        if (ghlContact.success) {
+          // Format comprehensive intelligence note for GHL
+          let bulletsFormatted = '';
+          try {
+            const bullets = JSON.parse(existingSignal.summaryBullets) as string[];
+            bulletsFormatted = bullets.map((b, i) => `${i + 1}. ${b}`).join('\n');
+          } catch {
+            bulletsFormatted = existingSignal.summaryBullets;
+          }
 
-    const noteContent = `🎯 TWINFLOW SIGNAL INTELLIGENCE
+          const finalSubject = customSubject || primaryDraft?.subject || `Re: ${existingSignal.title}`;
+          const finalBody = customBody || primaryDraft?.body || '';
+
+          const noteContent = `🎯 TWINFLOW SIGNAL INTELLIGENCE
 Headline: ${existingSignal.title}
 Signal Type: ${existingSignal.signalType}
 Source: ${existingSignal.sourceUrl}
@@ -1980,36 +1965,58 @@ Subject: ${finalSubject}
 
 ${finalBody}`;
 
-    await createNote(subaccountId, ghlContact.id, noteContent, userGhlKey);
+          await createNote(subaccountId, ghlContact.id, noteContent, userGhlKey);
 
-    // Optional: Place lead in configured GHL pipeline stage
-    if (env?.GHL_PIPELINE_ID && env?.GHL_STAGE_ID) {
-      await createOpportunity(
-        subaccountId,
-        ghlContact.id,
-        env.GHL_PIPELINE_ID,
-        env.GHL_STAGE_ID,
-        `${companyName} - Signal Lead`,
-        userGhlKey
-      );
+          // Optional: Place lead in configured GHL pipeline stage
+          if (env?.GHL_PIPELINE_ID && env?.GHL_STAGE_ID) {
+            await createOpportunity(
+              subaccountId,
+              ghlContact.id,
+              env.GHL_PIPELINE_ID,
+              env.GHL_STAGE_ID,
+              `${companyName} - Signal Lead`,
+              userGhlKey
+            );
+          }
+
+          // Update contacts table with ghl_contact_id
+          if (primaryContact) {
+            await db
+              .update(schema.contacts)
+              .set({ ghlContactId: ghlContact.id, updatedAt: now })
+              .where(eq(schema.contacts.id, primaryContact.id));
+          }
+
+          ghlResult = {
+            contactId: ghlContact.id,
+            synced: true,
+            mock: ghlContact.mock,
+          };
+        } else {
+          console.warn(`[triageSignalForUser] GHL sync failed for signal ${signalId}:`, ghlContact.error);
+          ghlResult = {
+            synced: false,
+            error: ghlContact.error || 'Failed to sync lead to CRM.',
+          };
+        }
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : String(err);
+        console.warn(`[triageSignalForUser] GHL sync exception for signal ${signalId}:`, errMsg);
+        ghlResult = {
+          synced: false,
+          error: errMsg,
+        };
+      }
     }
 
-    // 4. Update contacts table with ghl_contact_id
-    if (primaryContact) {
-      await db
-        .update(schema.contacts)
-        .set({ ghlContactId: ghlContact.id, updatedAt: now })
-        .where(eq(schema.contacts.id, primaryContact.id));
-    }
-
-    // 5. Update signals.status to 'approved'
+    // 4. Update signals.status to 'approved' (saves lead/contact locally in TwinFlow Contacts)
     await db
       .update(schema.signals)
       .set({ status: 'approved', updatedAt: now })
       .where(eq(schema.signals.id, signalId));
     await recordQuerySignalOutcome(db, existingSignal.queryId, 'saved');
 
-    // 6. Update outreach_drafts.status to 'queued'
+    // 5. Update outreach_drafts.status to 'queued'
     if (existingSignal.outreachDrafts && existingSignal.outreachDrafts.length > 0) {
       const draftUpdates: Partial<typeof schema.outreachDrafts.$inferInsert> = {
         status: 'queued',
@@ -2024,7 +2031,7 @@ ${finalBody}`;
         .where(eq(schema.outreachDrafts.signalId, signalId));
     }
 
-    // 7. Debit 10 credits, increment streak (+1), add gamified points
+    // 6. Debit 10 credits, increment streak (+1), add gamified points
     const newCreditBalance = currentUser.creditBalance - APPROVAL_CREDIT_COST;
     const newStreak = currentUser.streakCount + 1;
     const pointsEarned = 50 + Math.floor(newStreak / 3) * 25; // Bonus multiplier for streaks
@@ -2040,7 +2047,7 @@ ${finalBody}`;
       })
       .where(eq(schema.users.id, currentUser.id));
 
-    // 8. Log credit transaction to audit ledger
+    // 7. Log credit transaction to audit ledger
     await db.insert(schema.creditTransactions).values({
       id: `tx_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
       userId: currentUser.id,
@@ -2051,6 +2058,12 @@ ${finalBody}`;
       description: `Approved lead: ${companyName} (-${APPROVAL_CREDIT_COST} credits)`,
       createdAt: now,
     });
+
+    const message = ghlResult.synced
+      ? `Lead Approved & Pushed to CRM (-${APPROVAL_CREDIT_COST} credits).`
+      : hasGhlConnection && ghlResult.error
+      ? `Lead Approved & Saved to Contacts (-${APPROVAL_CREDIT_COST} credits). CRM sync skipped — you can retry from Contacts.`
+      : `Lead Approved & Saved to Contacts (-${APPROVAL_CREDIT_COST} credits).`;
 
     return {
       success: true,
@@ -2065,14 +2078,10 @@ ${finalBody}`;
         streakCount: newStreak,
         totalPoints: newTotalPoints,
       },
-      ghl: {
-        contactId: ghlContact.id,
-        synced: true,
-        mock: ghlContact.mock,
-      },
+      ghl: ghlResult,
       creditsDeducted: APPROVAL_CREDIT_COST,
       pointsAwarded: pointsEarned,
-      message: 'Lead Pushed to CRM (-10 credits).',
+      message,
     };
   } else {
     // action === 'pass'

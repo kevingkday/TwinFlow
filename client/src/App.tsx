@@ -945,18 +945,9 @@ export const App: React.FC = () => {
           return;
         }
 
-        if (!userProfile.hasCustomGhlKey && !userProfile.isGhlConnected) {
-          setScoutToast({
-            message: 'CRM Private Token required. Please configure your key in CRM Settings before approving.',
-            type: 'error',
-          });
-          setGhlSettingsOpen(true);
-          return;
-        }
-
         if (stats.creditsRemaining < 10) {
           setScoutToast({
-            message: 'Out of credits! Minimum 10 credits required to approve & push to CRM.',
+            message: 'Out of credits! Minimum 10 credits required to approve a lead.',
             type: 'error',
           });
           setUpgradeModalOpen(true);
@@ -975,8 +966,11 @@ export const App: React.FC = () => {
 
       // Trigger animated toast immediately
       if (action === 'approve') {
+        const isCrmConnected = Boolean(userProfile?.hasCustomGhlKey || userProfile?.isGhlConnected);
         setScoutToast({
-          message: 'Lead Pushed to CRM (-10 credits)',
+          message: isCrmConnected
+            ? 'Lead Approved & Pushed to CRM (-10 credits)'
+            : 'Lead Approved & Saved to Contacts (-10 credits)',
           type: 'success',
         });
       }
@@ -1047,15 +1041,9 @@ export const App: React.FC = () => {
               type: 'error',
             });
             setUpgradeModalOpen(true);
-          } else if (errData.crmNotConnected) {
-            setScoutToast({
-              message: 'CRM integration required before approving leads.',
-              type: 'error',
-            });
-            setGhlSettingsOpen(true);
           } else {
             setScoutToast({
-              message: errData.error || 'Failed to sync lead to CRM.',
+              message: errData.error || 'Failed to approve lead.',
               type: 'error',
             });
           }

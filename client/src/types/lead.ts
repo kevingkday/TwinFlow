@@ -175,9 +175,10 @@ export interface ApiActionResponse {
     totalPoints: number;
   };
   ghl?: {
-    contactId: string;
+    contactId?: string;
     synced: boolean;
-    mock: boolean;
+    mock?: boolean;
+    error?: string;
   };
   creditsDeducted?: number;
   pointsAwarded?: number;

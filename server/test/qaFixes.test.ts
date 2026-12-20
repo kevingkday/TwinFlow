@@ -582,4 +582,54 @@ describe('QA fixes: profiles, keywords, scoring, drafts, demo separation, and cr
     const names = deck.signals.map((s: { companyName: string }) => s.companyName);
     expect(names).toEqual(expect.arrayContaining(['Spare Labs Inc', 'EarthDaily Analytics Corp', 'Procurify Technologies Inc']));
   });
+
+  it('Approves a lead and saves it locally to Contacts without requiring GoHighLevel setup', async () => {
+    const { env, auth } = createEnv();
+
+    // Quick-add a signal so we have a real queued lead on a user with no GHL credentials
+    const addRes = await app.request(
+      '/api/signals/quick-add',
+      {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({
+          url: 'https://example.com/local-approve-test',
+          title: 'Aluula Composites Secures $3.85M to Expand Manufacturing in Vancouver',
+          text: 'ALUULA Composites announced $3.85M in new funding to expand defence manufacturing in Vancouver.',
+        }),
+      },
+      env
+    );
+    expect(addRes.status).toBe(200);
+    const addBody = await addRes.json();
+    const signalId = addBody.signalId || addBody.signals?.[0]?.id;
+    expect(signalId).toBeTruthy();
+
+    // Approve without GHL connected
+    const approveRes = await app.request(
+      `/api/signals/${signalId}/action`,
+      {
+        method: 'POST',
+        headers: auth,
+        body: JSON.stringify({ action: 'approve' }),
+      },
+      env
+    );
+    expect(approveRes.status).toBe(200);
+    const approveBody = await approveRes.json();
+    expect(approveBody.success).toBe(true);
+    expect(approveBody.signal.status).toBe('approved');
+    expect(approveBody.ghl).toEqual({ synced: false });
+    expect(approveBody.creditsDeducted).toBe(10);
+    expect(approveBody.message).toContain('Saved to Contacts');
+
+    // Verify contact is saved locally and returned by GET /api/contacts
+    const contactsRes = await app.request('/api/contacts', { headers: auth }, env);
+    expect(contactsRes.status).toBe(200);
+    const contactsBody = await contactsRes.json();
+    expect(contactsBody.success).toBe(true);
+    const saved = contactsBody.contacts.find((c: { signalId: string }) => c.signalId === signalId);
+    expect(saved).toBeTruthy();
+    expect(saved.ghlContactId).toBeNull();
+  });
 });

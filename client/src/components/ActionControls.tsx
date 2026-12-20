@@ -1,5 +1,5 @@
 import React from 'react';
-import { X, Send, Edit3, ArrowLeft, ArrowRight, Zap, KeyRound, CheckCircle2 } from 'lucide-react';
+import { X, Send, Edit3, ArrowLeft, ArrowRight, Zap, CheckCircle2 } from 'lucide-react';
 import type { SwipeAction } from '../types/lead';
 
 interface ActionControlsProps {
@@ -21,7 +21,6 @@ export const ActionControls: React.FC<ActionControlsProps> = ({
   onUpgradePrompt,
   isCrmConnected = false,
   isDemo = false,
-  onOpenCrmSettings,
 }) => {
   const isOutOfCredits = creditBalance !== undefined && creditBalance < 10;
 
@@ -60,7 +59,7 @@ export const ActionControls: React.FC<ActionControlsProps> = ({
         <Edit3 className="w-5 h-5" />
       </button>
 
-      {/* Approve & Push to CRM Button (or Out of Credits / Connect CRM) */}
+      {/* Approve Button (or Out of Credits / Demo) */}
       {isOutOfCredits ? (
         <button
           type="button"
@@ -97,31 +96,14 @@ export const ActionControls: React.FC<ActionControlsProps> = ({
             <span className="block text-[10px] text-emerald-100">Simulate -10 credits</span>
           </div>
         </button>
-      ) : !isCrmConnected ? (
-        <button
-          type="button"
-          onClick={onOpenCrmSettings}
-          className="group relative flex-1.5 flex items-center justify-center gap-2.5 py-3 px-4 rounded-xl bg-amber-500 hover:bg-amber-600 text-white font-semibold transition-all active:scale-95 shadow-xs cursor-pointer"
-          aria-label="Connect CRM Private Key to approve"
-          title="Connect your CRM Private Integration Token to approve and push leads"
-        >
-          <div className="w-7 h-7 rounded-lg bg-white/20 flex items-center justify-center">
-            <KeyRound className="w-4 h-4 text-white" />
-          </div>
-          <div className="text-left">
-            <span className="block text-xs font-bold uppercase tracking-wider text-white">
-              Connect CRM
-            </span>
-            <span className="block text-[10px] text-amber-100">Setup Private Key</span>
-          </div>
-        </button>
       ) : (
         <button
           type="button"
           disabled={disabled}
           onClick={() => onAction('approve')}
           className="group relative flex-1.5 flex items-center justify-center gap-2.5 py-3 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold transition-all active:scale-95 disabled:opacity-40 disabled:cursor-not-allowed shadow-xs cursor-pointer"
-          aria-label="Approve and push to CRM (-10 credits)"
+          aria-label={isCrmConnected ? 'Approve and push to CRM (-10 credits)' : 'Approve and save to Contacts (-10 credits)'}
+          title={isCrmConnected ? 'Approve lead, save to Contacts, and push to CRM' : 'Approve lead and save to your Contacts'}
         >
           <div className="w-7 h-7 rounded-lg bg-white/20 flex items-center justify-center group-hover:bg-white/30 transition-colors">
             <Send className="w-4 h-4 text-white group-hover:translate-x-0.5 transition-transform" />

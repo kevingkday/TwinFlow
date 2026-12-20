@@ -285,14 +285,14 @@ export const GhlSettingsModal: React.FC<GhlSettingsModalProps> = ({
           className={`flex items-center justify-between p-3.5 rounded-xl border mb-5 ${
             isConnected
               ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
-              : 'bg-amber-50 border-amber-200 text-amber-900'
+              : 'bg-slate-50 border-slate-200 text-slate-800'
           }`}
         >
           <div className="flex items-center gap-2.5">
             {isConnected ? (
               <CheckCircle2 className="w-5 h-5 text-emerald-600 shrink-0" />
             ) : (
-              <AlertCircle className="w-5 h-5 text-amber-600 shrink-0" />
+              <ShieldCheck className="w-5 h-5 text-slate-500 shrink-0" />
             )}
             <div>
               <p className="text-xs font-semibold">
@@ -300,25 +300,25 @@ export const GhlSettingsModal: React.FC<GhlSettingsModalProps> = ({
                   ? 'HighLevel OAuth 2.0 Connected'
                   : isConnected
                   ? 'CRM Private Token Connected'
-                  : 'HighLevel Connection Required to Push Leads'}
+                  : 'HighLevel CRM Not Connected (Optional)'}
               </p>
               <p className="text-[11px] text-slate-600">
                 {isConnected
                   ? `Active Location: ${userProfile?.ghlSubaccountId || 'Default'} ${
                       userProfile?.ghlApiKeyMasked ? `• Key: ${userProfile.ghlApiKeyMasked}` : ''
                     }`
-                  : 'Connect your HighLevel account to auto-push approved leads and executive pitch drafts.'}
+                  : 'Approved leads are automatically saved to your TwinFlow Contacts. Connect HighLevel anytime to also auto-sync leads and pitch drafts to your CRM.'}
               </p>
             </div>
           </div>
           <span
-            className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full ${
+            className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full shrink-0 ${
               isConnected
                 ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                : 'bg-amber-100 text-amber-800 border border-amber-300'
+                : 'bg-slate-100 text-slate-600 border border-slate-300'
             }`}
           >
-            {isOAuthConnected ? 'OAUTH ACTIVE' : isConnected ? 'TOKEN ACTIVE' : 'ACTION REQUIRED'}
+            {isOAuthConnected ? 'OAUTH ACTIVE' : isConnected ? 'TOKEN ACTIVE' : 'OPTIONAL'}
           </span>
         </div>
 

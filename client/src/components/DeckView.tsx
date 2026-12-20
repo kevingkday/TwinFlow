@@ -84,7 +84,7 @@ export const DeckView: React.FC<DeckViewProps> = ({
         <p className="text-sm text-slate-600 mb-6 max-w-sm leading-relaxed">
           {demoLeads.length > 0
             ? 'Your live queue is empty. Run AI Scout to find real leads matching your profile, or preview the example cards below.'
-            : 'All intelligence signals have been triaged. Approved pitches are saved and synchronized directly to your CRM.'}
+            : 'All intelligence signals have been triaged. Approved leads are saved to your Contacts (and synced to your CRM if connected).'}
         </p>
         <div className="flex flex-col sm:flex-row items-center gap-3">
           {onScoutNews && (

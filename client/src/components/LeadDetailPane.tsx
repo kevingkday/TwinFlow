@@ -12,7 +12,6 @@ import {
   Layers,
   Activity,
   Network,
-  KeyRound,
   Loader2,
 } from 'lucide-react';
 import { LinkedInIcon } from './icons';
@@ -46,7 +45,6 @@ export const LeadDetailPane: React.FC<LeadDetailPaneProps> = ({
   onUpgradePrompt,
   onOpenBranchOut,
   isCrmConnected = false,
-  onOpenCrmSettings,
 }) => {
   const [copied, setCopied] = useState(false);
   const [activeTab, setActiveTab] = useState<'pitch' | 'dossier' | 'pipeline'>('pitch');
@@ -425,23 +423,13 @@ export const LeadDetailPane: React.FC<LeadDetailPaneProps> = ({
             >
               Need 10 Credits (Top Up)
             </button>
-          ) : !isCrmConnected ? (
-            <button
-              type="button"
-              onClick={onOpenCrmSettings}
-              className="flex items-center gap-1.5 px-4 py-2 rounded-xl bg-amber-600 hover:bg-amber-700 text-white text-xs font-semibold shadow-xs transition-all active:scale-95"
-              title="Connect your CRM Private Integration Token to approve and push leads"
-            >
-              <KeyRound className="w-3.5 h-3.5" />
-              <span>Connect CRM to Push</span>
-            </button>
           ) : (
             <button
               onClick={() => onSwipe('approve')}
               className="flex items-center gap-1.5 px-5 py-2 rounded-xl bg-blue-600 hover:bg-blue-700 active:bg-blue-800 text-white text-xs font-semibold shadow-xs transition-all active:scale-95"
             >
               <Send className="w-3.5 h-3.5" />
-              <span>Approve & Push to CRM</span>
+              <span>{isCrmConnected ? 'Approve & Push to CRM' : 'Approve & Save Contact'}</span>
             </button>
           )}
         </div>
