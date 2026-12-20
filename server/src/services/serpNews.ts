@@ -525,3 +525,85 @@ export async function fetchWideNetCandidates(params: WideNetSearchParams): Promi
     dropStats,
   };
 }
+
+export interface TargetedNewsOptions {
+  limit?: number;
+  gl?: string;
+  /** Maximum article age in days. Defaults to 180 for account-specific reverse scouting. */
+  maxAgeDays?: number;
+  /** Optional SerpAPI tbs window (e.g. 'qdr:m3', 'qdr:y'). */
+  tbs?: string;
+}
+
+/**
+ * Targeted Google News search for account-based reverse scouting (specific company,
+ * key executive, or related industry news). Uses a wider recency window than passive
+ * daily scouting so relevant recent milestones (1-6 months) are surfaced.
+ */
+export async function searchTargetedSerpNews(
+  query: string,
+  apiKey?: string,
+  options: TargetedNewsOptions = {}
+): Promise<SerpArticle[]> {
+  const cleanKey = hasLiveSerpKey(apiKey);
+  const cleanQuery = query.trim();
+  if (!cleanKey || !cleanQuery) return [];
+
+  const limit = Math.max(1, Math.min(options.limit ?? 5, 15));
+  const gl = options.gl || 'us';
+  const maxAgeDays = options.maxAgeDays ?? 180;
+  const maxAgeMs = maxAgeDays * 24 * 60 * 60 * 1000;
+  const nowMs = Date.now();
+
+  let hits: NewsHit[] = [];
+  try {
+    hits = await requestNews(cleanQuery, cleanKey, gl, options.tbs, Math.max(limit * 3, 15));
+    if (hits.length === 0 && options.tbs) {
+      hits = await requestNews(cleanQuery, cleanKey, gl, undefined, Math.max(limit * 3, 15));
+    }
+  } catch (err) {
+    console.warn(`[SerpAPI] Targeted news query failed for "${cleanQuery}":`, err);
+    return [];
+  }
+
+  const results: SerpArticle[] = [];
+  const seen = new Set<string>();
+
+  for (const item of hits) {
+    if (results.length >= limit) break;
+    const publisherName =
+      typeof item.source === 'object' && item.source !== null
+        ? item.source.name || 'News Source'
+        : (item.source as string) || 'News Source';
+    const title = (item.title || '').trim();
+    const url = (item.link || '').trim();
+    if (!url || !title || isLowYieldArticle(title, publisherName, url) || isSportsArticle(title, publisherName)) {
+      continue;
+    }
+
+    const parsedDate = parsePublishedAtOrNull(item.date);
+    if (parsedDate) {
+      const ts = Date.parse(parsedDate);
+      if (!Number.isNaN(ts) && nowMs - ts > maxAgeMs) {
+        continue;
+      }
+    }
+
+    const titleKey = title.toLowerCase();
+    if (seen.has(titleKey) || seen.has(url)) continue;
+    seen.add(titleKey);
+    seen.add(url);
+
+    results.push({
+      title,
+      publisher: publisherName,
+      url,
+      snippet: (item.snippet || title).trim(),
+      publishedAt: parsedDate || new Date().toISOString(),
+      query: cleanQuery,
+    });
+  }
+
+  results.sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt));
+  return results;
+}

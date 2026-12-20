@@ -29,6 +29,7 @@ interface HeaderProps {
   onToggleSound: () => void;
   onOpenHelp: () => void;
   onScoutNews: () => void;
+  onOpenAddCompany?: () => void;
   onOpenAddArticle?: () => void;
   onOpenScanPhoto?: () => void;
   onOpenInspector?: () => void;
@@ -55,6 +56,7 @@ export const Header: React.FC<HeaderProps> = ({
   onToggleSound,
   onOpenHelp,
   onScoutNews,
+  onOpenAddCompany,
   onOpenAddArticle,
   onOpenScanPhoto,
   onOpenInspector,
@@ -246,6 +248,20 @@ export const Header: React.FC<HeaderProps> = ({
             <span className="hidden sm:inline">{isScouting ? 'Scouting AI...' : 'Scout Signals'}</span>
             <span className="inline sm:hidden">{isScouting ? 'Scout...' : 'Scout'}</span>
           </button>
+
+          {/* Reverse News-to-Lead: Add Target Company Action */}
+          {user && onOpenAddCompany && (
+            <button
+              type="button"
+              onClick={onOpenAddCompany}
+              className="flex items-center gap-1 px-2.5 py-1.5 rounded-xl border border-slate-200 bg-white hover:bg-slate-50 text-slate-700 hover:text-slate-900 text-xs font-medium shadow-xs transition-all cursor-pointer shrink-0"
+              title="Add a target company and hunt for news, website updates, or executive triggers to reach out"
+              aria-label="Add Company"
+            >
+              <Building2 className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+              <span className="hidden md:inline">Add Company</span>
+            </button>
+          )}
 
           {/* Manual Add Article Action */}
           {user && onOpenAddArticle && (

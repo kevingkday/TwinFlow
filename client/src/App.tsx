@@ -35,6 +35,7 @@ import { EmailsPage } from './components/EmailsPage';
 import { MakeNewsModal } from './components/MakeNewsModal';
 import { PipelineInspectorModal } from './components/PipelineInspectorModal';
 import { AddArticleModal } from './components/AddArticleModal';
+import { AddCompanyModal } from './components/AddCompanyModal';
 import { ScanPhotoModal } from './components/ScanPhotoModal';
 import { playSound } from './utils/audio';
 import { authFetch } from './utils/api';
@@ -169,6 +170,7 @@ export const App: React.FC = () => {
   }, [scoutToast, isScouting]);
   const [makeNewsModalOpen, setMakeNewsModalOpen] = useState(false);
   const [addArticleOpen, setAddArticleOpen] = useState(false);
+  const [addCompanyOpen, setAddCompanyOpen] = useState(false);
   const [scanPhotoOpen, setScanPhotoOpen] = useState(false);
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [pipelineTrace, setPipelineTrace] = useState<PipelineTrace | null>(null);
@@ -1307,6 +1309,7 @@ export const App: React.FC = () => {
         onOpenMakeNews={() => setMakeNewsModalOpen(true)}
         isGhlConnected={userProfile?.isGhlConnected}
         onScoutNews={handleScoutNews}
+        onOpenAddCompany={() => setAddCompanyOpen(true)}
         onOpenAddArticle={() => setAddArticleOpen(true)}
         onOpenScanPhoto={() => setScanPhotoOpen(true)}
         onOpenInspector={handleOpenInspector}
@@ -1641,6 +1644,24 @@ export const App: React.FC = () => {
               type: res.duplicate ? 'info' : 'success',
             });
           }
+        }}
+      />
+
+      {/* Reverse News-to-Lead: Add Target Company & Find Outreach Trigger Modal */}
+      <AddCompanyModal
+        isOpen={addCompanyOpen}
+        onClose={() => setAddCompanyOpen(false)}
+        campaigns={campaigns}
+        activeCampaignId={activeCampaignId || ''}
+        onAdded={async (res) => {
+          await fetchDeck(undefined, res.campaignId || activeCampaignId || undefined);
+          await fetchCampaigns();
+          setCurrentView('deck');
+          setScoutToast({
+            message: res.message,
+            type: 'success',
+          });
+          setTimeout(() => setScoutToast(null), 6000);
         }}
       />
 

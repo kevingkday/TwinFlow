@@ -34,6 +34,7 @@ import { publicDemoSignals } from '../data/demoSignals';
 import { isLowYieldArticle, isNonBuyerRole, isSportsArticle, usableCompanyDomain } from '../services/signalQuality';
 import { judgeArticleRelevance } from '../services/relevanceJudge';
 import { APPROVAL_CREDIT_COST, BRANCH_SCOUT_CREDIT_COST, DEV_REPLENISH_CREDITS, SCOUT_RUN_CREDIT_COST } from '../services/credits';
+import { scoutCompanyTriggers } from '../services/companyTriggerScout';
 
 export const signalsRouter = new Hono<{ Bindings: Bindings }>();
 
@@ -3613,6 +3614,229 @@ signalsRouter.post('/quick-add', async (c) => {
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
     console.error('[QuickAdd] unhandled error:', message, err);
+    return c.json({ success: false, error: message, message }, 500);
+  }
+});
+
+// POST /api/signals/scout-company - "Reverse News-to-Lead": manually add a target company
+// and hunt across company news, website developments, key contact updates, and related industry news.
+signalsRouter.post('/scout-company', async (c) => {
+  if (!c.env?.DB) {
+    return c.json({ success: false, error: 'DB binding missing' }, 500);
+  }
+
+  const user = await getSessionUser(c);
+  if (!user) return authenticationRequired(c);
+
+  let body: {
+    companyName?: string;
+    website?: string;
+    industry?: string;
+    location?: string;
+    notes?: string;
+    campaignId?: string;
+  } = {};
+  try {
+    body = await c.req.json();
+  } catch {
+    body = {};
+  }
+
+  const companyName = (body.companyName || '').trim();
+  if (!companyName || companyName.length < 2) {
+    return c.json(
+      { success: false, error: 'Please enter a company name (at least 2 characters).' },
+      400
+    );
+  }
+
+  try {
+    const db = getDb(c.env.DB);
+    const explicitCampaignId = (body.campaignId || '').trim();
+    const matchedExplicitCampaign = explicitCampaignId
+      ? await db.query.campaigns.findFirst({
+          where: and(
+            eq(schema.campaigns.id, explicitCampaignId),
+            eq(schema.campaigns.userId, user.id)
+          ),
+        })
+      : null;
+    const activeCampaign =
+      matchedExplicitCampaign || (await ensureManualLeadsCampaign(db, user));
+    const target = matchedExplicitCampaign || user;
+
+    const asList = (value?: string | null): string[] => {
+      if (!value) return [];
+      try {
+        const parsed = JSON.parse(value);
+        return Array.isArray(parsed)
+          ? parsed.filter((item): item is string => typeof item === 'string')
+          : [];
+      } catch {
+        return [];
+      }
+    };
+
+    const userLocation =
+      (body.location || '').trim() ||
+      target.targetLocation?.trim() ||
+      [target.city, target.state]
+        .map((p) => (p || '').trim())
+        .filter(Boolean)
+        .join(', ');
+    const servicesOffered = asList(target.servicesOffered || user.servicesOffered);
+    const targetIndustries = asList(target.targetIndustries);
+    const buyerRoles = asList(target.buyerRoles);
+    const valueProp = target.valueProp || user.valueProp || '';
+    const userMission = target.userMission || user.userMission || '';
+    const userIntent = target.userIntent || user.userIntent || 'sales_client_acquisition';
+    const gl = inferGoogleCountry(userLocation || '') || 'us';
+
+    const scouted = await scoutCompanyTriggers({
+      companyName,
+      website: (body.website || '').trim() || undefined,
+      industry: (body.industry || '').trim() || undefined,
+      location: userLocation || undefined,
+      notes: (body.notes || '').trim() || undefined,
+      sellerContext: {
+        userName: user.name || undefined,
+        userOrganization:
+          activeCampaign?.organization || user.organization || user.legalBusinessName || undefined,
+        servicesOffered,
+        valueProp: valueProp || undefined,
+        userMission: userMission || undefined,
+        targetIndustries,
+        buyerRoles,
+        userIntent,
+        gl,
+        apolloLocations: userLocation ? [userLocation] : undefined,
+      },
+      apiKeys: {
+        serpApiKey: c.env.SERP_API_KEY,
+        firecrawlApiKey: c.env.FIRECRAWL_API_KEY,
+        openAiApiKey: c.env.OPENAI_API_KEY,
+        apolloApiKey: c.env.APOLLO_API_KEY,
+      },
+    });
+
+    const now = new Date().toISOString();
+    const uniqueSuffix = Math.random().toString(36).substring(2, 8);
+    const signalId = `sig_co_${Date.now()}_${uniqueSuffix}`;
+    const draftId = `dr_co_${Date.now()}_${uniqueSuffix}`;
+
+    const primarySourceUrl =
+      scouted.bestReason.sourceUrl ||
+      (scouted.companyDomain ? `https://${scouted.companyDomain}` : `manual://company/${signalId}`);
+
+    const sourceExcerptsList = scouted.reasons.map((r) => ({
+      quote: r.verbatimQuote || r.summary || r.headline,
+      context: `${r.channelLabel} — ${r.sourceLabel}${r.sourceUrl ? ` (${r.sourceUrl})` : ''}`,
+    }));
+
+    await db.insert(schema.signals).values({
+      id: signalId,
+      userId: user.id,
+      campaignId: activeCampaign?.id || null,
+      parentSignalId: null,
+      title: scouted.signalTitle,
+      sourceUrl: primarySourceUrl,
+      publishedAt: scouted.bestReason.publishedAt || now,
+      companyName: scouted.companyName,
+      signalType: scouted.signalType,
+      industryTags: JSON.stringify(scouted.industryTags),
+      summaryBullets: JSON.stringify(scouted.summaryBullets),
+      articleSummary: scouted.articleSummary,
+      sourceExcerpts: sourceExcerptsList.length > 0 ? JSON.stringify(sourceExcerptsList) : null,
+      sourceSnapshot: scouted.sourceSnapshot || null,
+      fitScore: scouted.fitScore,
+      whyMatched: scouted.whyMatched,
+      triggerSentence: scouted.triggerSentence,
+      status: 'queued',
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    let primaryContactId: string | null = null;
+    if (scouted.contacts.length > 0) {
+      for (const [position, contact] of scouted.contacts.entries()) {
+        const contactId = `ct_co_${Date.now()}_${uniqueSuffix}_${position}`;
+        if (position === 0) primaryContactId = contactId;
+        await db.insert(schema.contacts).values({
+          id: contactId,
+          signalId,
+          name: contact.name || '',
+          title: contact.title || '',
+          email: contact.email || null,
+          linkedinUrl: contact.linkedinUrl || null,
+          avatarUrl: contact.avatarUrl || null,
+          company: contact.company || scouted.companyName,
+          companyDomain: contact.companyDomain || scouted.companyDomain || null,
+          source: contact.source,
+          createdAt: now,
+          updatedAt: now,
+        });
+      }
+    } else {
+      primaryContactId = `ct_co_${Date.now()}_${uniqueSuffix}_0`;
+      await db.insert(schema.contacts).values({
+        id: primaryContactId,
+        signalId,
+        name: 'Primary Decision Maker',
+        title: buyerRoles[0] || 'Leadership',
+        email: null,
+        linkedinUrl: null,
+        avatarUrl: null,
+        company: scouted.companyName,
+        companyDomain: scouted.companyDomain || null,
+        source: 'company',
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+
+    if (primaryContactId && scouted.draft.body) {
+      await db.insert(schema.outreachDrafts).values({
+        id: draftId,
+        signalId,
+        contactId: primaryContactId,
+        subject: scouted.draft.subject,
+        body: scouted.draft.body,
+        status: 'draft',
+        createdAt: now,
+        updatedAt: now,
+      });
+    }
+
+    const totalHits = scouted.channelsChecked.reduce((sum, ch) => sum + ch.foundCount, 0);
+    return c.json({
+      success: true,
+      signalId,
+      campaignId: activeCampaign?.id || null,
+      campaignName: activeCampaign?.name || null,
+      companyName: scouted.companyName,
+      companyDomain: scouted.companyDomain,
+      resolvedIndustry: scouted.resolvedIndustry,
+      signalTitle: scouted.signalTitle,
+      signalType: scouted.signalType,
+      fitScore: scouted.fitScore,
+      bestReason: scouted.bestReason,
+      reasons: scouted.reasons,
+      channelsChecked: scouted.channelsChecked,
+      contacts: scouted.contacts.map((ct) => ({
+        name: ct.name,
+        title: ct.title,
+        email: ct.email || null,
+        linkedinUrl: ct.linkedinUrl || null,
+      })),
+      draft: scouted.draft,
+      message:
+        totalHits > 0
+          ? `Found ${totalHits} outreach trigger${totalHits === 1 ? '' : 's'} for ${scouted.companyName} and added to your deck.`
+          : `Added ${scouted.companyName} to your deck with a direct outreach angle.`,
+    });
+  } catch (err) {
+    const message = err instanceof Error ? err.message : String(err);
+    console.error('[ScoutCompany] unhandled error:', message, err);
     return c.json({ success: false, error: message, message }, 500);
   }
 });
