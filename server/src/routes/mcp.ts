@@ -449,7 +449,7 @@ function createTwinFlowMcpServer(
     {
       title: 'Quick Add Prospect',
       description:
-        "Ingests a manual article URL or pasted text into TwinFlow. Crawls, enriches decision-makers, scores the lead (100), generates a 2-sentence outreach draft, and queues the prospect(s). By default, files the lead into the user's dedicated 'Manual Leads' campaign so automated scout campaigns stay clean—do NOT ask the user which campaign to pick unless they mention one. Pass campaignId only if the user explicitly names a target campaign or the article clearly belongs to a specific campaign.",
+        "Ingests a manual article URL or pasted text into TwinFlow. Crawls, enriches decision-makers, scores the lead (100), generates a 2-sentence outreach draft, and queues the prospect(s). If you already have the article text or if crawling a URL fails due to paywalls/bot-blocking, pass the article text in `text` alongside `url`. By default, files the lead into the user's dedicated 'Manual Leads' campaign so automated scout campaigns stay clean—do NOT ask the user which campaign to pick unless they mention one. Pass campaignId only if the user explicitly names a target campaign or the article clearly belongs to a specific campaign.",
       inputSchema: {
         url: z.string().url().optional().describe('Public article or news URL to crawl and ingest'),
         text: z.string().optional().describe('Raw article text, press release, or notes to ingest'),
@@ -497,7 +497,7 @@ function createTwinFlowMcpServer(
     'triage_lead',
     {
       title: 'Triage Lead',
-      description: `Approves or passes a queued signal in the Lead Deck. Approving verifies GoHighLevel CRM connection and debits ${APPROVAL_CREDIT_COST} credits, syncs the contact + intelligence note to GoHighLevel, updates signal status, and awards XP. If customSubject or customBody is supplied, TwinFlow's strict 2-sentence plain-spoken outreach rule (no multi-paragraph AI fluff or buzzwords) is enforced.`,
+      description: `Approves or passes a queued signal in the Lead Deck. Approving debits ${APPROVAL_CREDIT_COST} credits, saves the lead/contact locally to TwinFlow Contacts, optionally syncs the contact + intelligence note to GoHighLevel if connected, updates signal status, and awards XP. If customSubject or customBody is supplied, TwinFlow's strict 2-sentence plain-spoken outreach rule (no multi-paragraph AI fluff or buzzwords) is enforced.`,
       inputSchema: {
         signalId: z.string().min(1).describe('ID of the queued signal to approve or pass'),
         action: z.enum(['approve', 'pass']).describe('Whether to approve (sync to GoHighLevel) or pass (dismiss)'),

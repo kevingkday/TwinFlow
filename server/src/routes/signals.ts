@@ -3184,6 +3184,7 @@ export async function ingestManualArticleForUser(
   companyName?: string;
   title?: string;
   fitScore?: number;
+  scrapeDiagnostics?: string[];
   message: string;
 }> {
   const cleanUrl = (input.url || '').trim();
@@ -3295,8 +3296,10 @@ export async function ingestManualArticleForUser(
 
       // Never silently fabricate a fake lead if scraping failed and the user did not paste article text.
       if (!crawled.success) {
+        console.warn(`[QuickAdd] scrape failed for ${cleanUrl}:`, crawled.diagnostics);
         return {
           success: false,
+          scrapeDiagnostics: crawled.diagnostics,
           message: `Could not read article content from ${publisher} (the site may be paywalled or blocking automated readers). Please paste the article text into the optional text box and try again.`,
         };
       }
